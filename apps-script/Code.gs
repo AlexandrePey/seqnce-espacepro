@@ -56,10 +56,16 @@ function creerCle() {
     k = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
     props.setProperty('CLE_API', k);
   }
-  var url = ScriptApp.getService().getUrl() || '(publie d\'abord l\'application Web, puis relance creerCle)';
+  var url = ScriptApp.getService().getUrl() || '';
   Logger.log('Ta clé : ' + k);
   Logger.log('Lien d\'installation iPhone (ouvre-le dans Safari) :');
-  Logger.log('https://alexandrepey.github.io/seqnce-espacepro/app/#u=' + encodeURIComponent(url) + '&k=' + k);
+  if (/\/exec$/.test(url)) {
+    Logger.log('https://alexandrepey.github.io/seqnce-espacepro/app/#u=' + encodeURIComponent(url) + '&k=' + k);
+  } else {
+    // depuis l'editeur, Google renvoie parfois l'URL de test (/dev) qui exige une connexion : on laisse l'appli utiliser l'URL publiee
+    Logger.log('https://alexandrepey.github.io/seqnce-espacepro/app/#k=' + k);
+    Logger.log('(Si ton URL d\'application Web a changé, ajoute-la : Déployer > Gérer les déploiements > copie l\'URL /exec.)');
+  }
 }
 
 /** En cas de perte du téléphone : crée une nouvelle clé (l'ancienne ne marche plus). */
