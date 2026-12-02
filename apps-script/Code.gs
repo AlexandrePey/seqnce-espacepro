@@ -38,6 +38,7 @@ function executer_(k, action, args) {
 
 function doGet(e) {
   var p = (e && e.parameter) || {};
+  if (p.a === 'aTraiter' && p.c) return json_(lectureClaude_(p.c));
   if (p.a) return json_(executer_(p.k, p.a, []));
   return HtmlService.createHtmlOutput('<p style="font-family:sans-serif">SEQNCE Studio · serveur de l\'Espace Pro. Ouvre l\'appli depuis ton écran d\'accueil.</p>');
 }
@@ -426,4 +427,54 @@ function majDepuisMails_(p) {
     }
   }
   p.Modifie = modifie_().replace('téléphone', 'Gmail');
+}
+
+
+/* ---------- accès en LECTURE SEULE pour Claude (relances du jour) ----------
+ * Clé séparée de celle de l'iPhone : elle ne permet que de lire la liste « À traiter », rien modifier.
+ * À lancer UNE fois depuis l'éditeur : creerCleClaude (le lien à donner à Claude s'affiche dans le journal).
+ */
+function creerCleClaude() {
+  var props = PropertiesService.getScriptProperties();
+  var k = props.getProperty('CLE_CLAUDE');
+  if (!k) { k = Utilities.getUuid().replace(/-/g, ''); props.setProperty('CLE_CLAUDE', k); }
+  var url = ScriptApp.getService().getUrl() || 'https://script.google.com/macros/s/AKfycbyP8bYGyb6Idgt8nsQafi8XWnBNUaGNDmbtOG_ToAn4Zgc7yuu8T3nffC3RxOuMhg7wOg/exec';
+  if (!/\/exec$/.test(url)) url = 'https://script.google.com/macros/s/AKfycbyP8bYGyb6Idgt8nsQafi8XWnBNUaGNDmbtOG_ToAn4Zgc7yuu8T3nffC3RxOuMhg7wOg/exec';
+  Logger.log('Lien à donner à Claude (lecture seule de « À traiter ») :');
+  Logger.log(url + '?a=aTraiter&c=' + k);
+}
+function changerCleClaude() { PropertiesService.getScriptProperties().deleteProperty('CLE_CLAUDE'); creerCleClaude(); }
+
+function lectureClaude_(c) {
+  var vraie = PropertiesService.getScriptProperties().getProperty('CLE_CLAUDE');
+  var ok = vraie && c && String(c).length === vraie.length;
+  if (ok) { var diff = 0; for (var i = 0; i < vraie.length; i++) diff |= vraie.charCodeAt(i) ^ String(c).charCodeAt(i); ok = diff === 0; }
+  if (!ok) { Utilities.sleep(800); return { ok: false, error: 'Clé invalide.' }; }
+  try { return { ok: true, data: aTraiter_() }; } catch (e) { return { ok: false, error: String(e && e.message ? e.message : e) }; }
+}
+
+function aTraiter_() {
+  var auj = aujourdhui_();
+  var list = lire_('prospects.json', []);
+  var reponses = [], relances = [];
+  list.forEach(function (p) {
+    if (STATUTS_CLOS.indexOf(p.Statut) >= 0) return;
+    var rep = p.ATraiter === '1';
+    var rel = !rep && p.ProchaineRelance && p.ProchaineRelance <= auj;
+    if (!rep && !rel) return;
+    var hist = p.Historique || [];
+    var nbRel = hist.filter(function (x) { return x.Type === 'Relance'; }).length;
+    var plan = hist.filter(function (x) { return x.Type === 'Relance prévue'; }).pop();
+    var o = {
+      Entreprise: p.Entreprise, Email: p.Email, Email2: p.Email2 || '', Type: p.Type || '', Secteur: p.Secteur || '', Ville: p.Ville || '',
+      Statut: p.Statut, PremierContact: p.PremierContact, DernierContact: p.DernierContact, ProchaineRelance: p.ProchaineRelance,
+      RelancesDejaEnvoyees: nbRel, ADecider: rel && nbRel > 0,
+      Notes: String(p.Notes || '').slice(-300),
+      Prevu: plan ? String(plan.Texte || '').slice(0, 300) : '',
+      DerniersMails: (p.Emails || []).slice(-3).map(function (m) { return { Id: m.Id, ThreadId: m.ThreadId, Date: m.Date, Sens: m.Sens, Objet: m.Objet }; })
+    };
+    (rep ? reponses : relances).push(o);
+  });
+  relances.sort(function (a, b) { return a.ProchaineRelance < b.ProchaineRelance ? -1 : 1; });
+  return { date: auj, reponsesATraiter: reponses, relancesDues: relances };
 }
