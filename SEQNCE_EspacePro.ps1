@@ -476,6 +476,24 @@ function Set-StoreSnapshot([string]$Path, $List, [string]$Kind) {
     foreach ($o in $List) { if ($o.Id) { $snap[[string]$o.Id] = Get-RecordSig $o $Kind } }
     $script:StoreState[$Path] = @{ Stamp = (Get-FileStamp $Path); Snap = $snap }
 }
+function Merge-ProspectLists($o, $d) {
+    # modifie sur les deux PC : on garde la fiche d'ici mais on recupere les e-mails et l'historique de l'autre PC
+    $ids = @{}; foreach ($m in $o.Emails) { $ids[[string]$m.Id] = 1 }
+    $add = $false
+    foreach ($m in @($d.Emails)) { if ($m -and -not $ids.ContainsKey([string]$m.Id)) { [void]$o.Emails.Add($m); $add = $true } }
+    if ($add) {
+        $sorted = @($o.Emails | Sort-Object Date); $o.Emails.Clear(); foreach ($m in $sorted) { [void]$o.Emails.Add($m) }
+    }
+    $keys = @{}; foreach ($h in $o.Historique) { $keys[('{0}|{1}|{2}' -f $h.Date, $h.Type, $h.Texte)] = 1 }
+    $addH = $false
+    foreach ($h in @($d.Historique)) { if ($h -and -not $keys.ContainsKey(('{0}|{1}|{2}' -f $h.Date, $h.Type, $h.Texte))) { [void]$o.Historique.Add($h); $addH = $true } }
+    if ($addH) {
+        $sorted = @($o.Historique | Sort-Object Date); $o.Historique.Clear(); foreach ($h in $sorted) { [void]$o.Historique.Add($h) }
+    }
+    if ($d.DernierContact -gt $o.DernierContact) { $o.DernierContact = $d.DernierContact }
+    if ($d.DerniereReponse -gt $o.DerniereReponse) { $o.DerniereReponse = $d.DerniereReponse }
+}
+
 function Merge-StoreFromDisk($List, [string]$Path, [string]$Kind) {
     # fusion a trois : ce qui a change ici gagne, ce qui a change sur l'autre PC est repris, les suppressions sont respectees
     $st = $script:StoreState[$Path]
@@ -487,7 +505,10 @@ function Merge-StoreFromDisk($List, [string]$Path, [string]$Kind) {
     foreach ($o in $List) {
         $id = [string]$o.Id
         $changedHere = (-not $base.ContainsKey($id)) -or ($base[$id] -ne (Get-RecordSig $o $Kind))
-        if ($changedHere) { [void]$merged.Add($o) }
+        if ($changedHere) {
+            if ($Kind -eq 'prospect' -and $diskMap.ContainsKey($id)) { Merge-ProspectLists $o $diskMap[$id] }
+            [void]$merged.Add($o)
+        }
         elseif ($diskMap.ContainsKey($id)) { [void]$merged.Add($diskMap[$id]) }
     }
     foreach ($d in $disk) { $id = [string]$d.Id; if (-not $ours.ContainsKey($id) -and -not $base.ContainsKey($id)) { [void]$merged.Add($d) } }
@@ -5757,8 +5778,16 @@ function Sync-Gmail([switch]$Silent) {
         $after = ''
         if ($script:GmailState.LastSync -and $script:GmailState.LastSync.Length -ge 10) {
             $ls = ConvertFrom-IsoDate $script:GmailState.LastSync.Substring(0, 10)
-            if ($ls) { $after = ' after:' + $ls.AddDays(-2).ToString('yyyy/MM/dd') }
+            if ($ls) {
+                # on regarde toujours au moins 14 jours en arriere : un envoi fait depuis l'autre PC ou le telephone n'est jamais rate
+                $from = $ls.AddDays(-2); $min = (Get-Date).Date.AddDays(-14)
+                if ($from -gt $min) { $from = $min }
+                $after = ' after:' + $from.ToString('yyyy/MM/dd')
+            }
         }
+        # Rattrapage unique : relecture complete de Gmail (relances du 30/11 et du 01/12 non vues)
+        $resyncFlag = Join-Path $DataDir 'resynchro_gmail_v1.done'
+        if (-not (Test-Path -LiteralPath $resyncFlag)) { $after = ''; $script:FullResync = $resyncFlag }
 
         # 1) Recherche des messages (par lots d'adresses)
         $ids = New-Object System.Collections.ArrayList
@@ -5822,6 +5851,10 @@ function Sync-Gmail([switch]$Silent) {
 
         $script:GmailState.LastSync = (Get-Date).ToString('yyyy-MM-dd HH:mm')
         Save-GmailState
+        if ($script:FullResync) {
+            try { [IO.File]::WriteAllText($script:FullResync, (Get-Date).ToString('yyyy-MM-dd HH:mm') + " : $linked e-mail(s) rattrapé(s)") } catch { }
+            $script:FullResync = $null
+        }
         if ($touched.Count -gt 0) { Save-Prospects }
         Update-ProspectGrid; Update-Dashboard; Update-Calendar
         $cur = Get-ProspectById $script:CurrentProspectId

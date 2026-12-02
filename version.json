@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.02.01",
-  "sha256": "7595BB3355385A7DD89DC5747418CE7AFB3DC4211F677EDF0092BF2DA1147E50",
-  "notes": "À traiter : les prospects déjà relancés passent en « À décider » (plus de 2e relance automatique)"
+  "version": "2026.12.02.02",
+  "sha256": "FFE7A648B39AC17DC3C09586CE6D683FC7B564AAAA6E6B5DF805E1A9C2F9F75A",
+  "notes": "Gmail : relances envoyées depuis l'autre PC ou le téléphone mieux détectées, relecture complète unique · « À décider » pour les prospects déjà relancés"
 }
