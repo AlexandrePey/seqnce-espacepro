@@ -38,7 +38,6 @@ function executer_(k, action, args) {
 
 function doGet(e) {
   var p = (e && e.parameter) || {};
-  if (p.a === 'aTraiter' && p.c) return json_(lectureClaude_(p.c));
   if (p.a) return json_(executer_(p.k, p.a, []));
   return HtmlService.createHtmlOutput('<p style="font-family:sans-serif">SEQNCE Studio · serveur de l\'Espace Pro. Ouvre l\'appli depuis ton écran d\'accueil.</p>');
 }
@@ -335,10 +334,14 @@ var DOMAINES_GENERIQUES = ['gmail.com', 'googlemail.com', 'hotmail.com', 'hotmai
 var STATUTS_ATTENTE = ['À contacter', 'Premier mail envoyé', 'Relancé', 'À relancer', 'À vérifier', 'Mail non distribué'];
 
 function installerVerifGmail() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'verifierGmail') ScriptApp.deleteTrigger(t); });
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (['verifierGmail', 'envoyerATraiterClaude'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
+  });
   ScriptApp.newTrigger('verifierGmail').timeBased().everyMinutes(10).create();
+  ScriptApp.newTrigger('envoyerATraiterClaude').timeBased().everyDays(1).atHour(6).inTimezone(TZ).create();
   var r = verifierGmail(45);
   Logger.log('Vérification Gmail installée (toutes les 10 min). Premier passage : ' + r);
+  Logger.log('Liste « À traiter » pour Claude : chaque matin vers 6 h. Test maintenant : ' + envoyerATraiterClaude());
 }
 
 function adresses_(s) { return (String(s || '').toLowerCase().match(/[\w.+'-]+@[\w-]+(?:\.[\w-]+)+/g) || []); }
@@ -430,27 +433,18 @@ function majDepuisMails_(p) {
 }
 
 
-/* ---------- accès en LECTURE SEULE pour Claude (relances du jour) ----------
- * Clé séparée de celle de l'iPhone : elle ne permet que de lire la liste « À traiter », rien modifier.
- * À lancer UNE fois depuis l'éditeur : creerCleClaude (le lien à donner à Claude s'affiche dans le journal).
+/* ---------- liste « À traiter » envoyée chaque matin dans ton Gmail pour Claude ----------
+ * Un mail « [SEQNCE] À traiter » (archivé et lu, il n'encombre pas ta boîte) que Claude lit chaque matin
+ * pour vérifier les relances dans Gmail et préparer les brouillons. Installé par installerVerifGmail.
  */
-function creerCleClaude() {
-  var props = PropertiesService.getScriptProperties();
-  var k = props.getProperty('CLE_CLAUDE');
-  if (!k) { k = Utilities.getUuid().replace(/-/g, ''); props.setProperty('CLE_CLAUDE', k); }
-  var url = ScriptApp.getService().getUrl() || 'https://script.google.com/macros/s/AKfycbyP8bYGyb6Idgt8nsQafi8XWnBNUaGNDmbtOG_ToAn4Zgc7yuu8T3nffC3RxOuMhg7wOg/exec';
-  if (!/\/exec$/.test(url)) url = 'https://script.google.com/macros/s/AKfycbyP8bYGyb6Idgt8nsQafi8XWnBNUaGNDmbtOG_ToAn4Zgc7yuu8T3nffC3RxOuMhg7wOg/exec';
-  Logger.log('Lien à donner à Claude (lecture seule de « À traiter ») :');
-  Logger.log(url + '?a=aTraiter&c=' + k);
-}
-function changerCleClaude() { PropertiesService.getScriptProperties().deleteProperty('CLE_CLAUDE'); creerCleClaude(); }
-
-function lectureClaude_(c) {
-  var vraie = PropertiesService.getScriptProperties().getProperty('CLE_CLAUDE');
-  var ok = vraie && c && String(c).length === vraie.length;
-  if (ok) { var diff = 0; for (var i = 0; i < vraie.length; i++) diff |= vraie.charCodeAt(i) ^ String(c).charCodeAt(i); ok = diff === 0; }
-  if (!ok) { Utilities.sleep(800); return { ok: false, error: 'Clé invalide.' }; }
-  try { return { ok: true, data: aTraiter_() }; } catch (e) { return { ok: false, error: String(e && e.message ? e.message : e) }; }
+function envoyerATraiterClaude() {
+  var d = aTraiter_();
+  var moi = Session.getEffectiveUser().getEmail();
+  var sujet = '[SEQNCE] À traiter du ' + d.date.split('-').reverse().join('/');
+  GmailApp.sendEmail(moi, sujet, JSON.stringify(d, null, 1));
+  Utilities.sleep(4000);
+  GmailApp.search('subject:"[SEQNCE] À traiter" in:inbox').forEach(function (t) { t.markRead(); t.moveToArchive(); });
+  return sujet + ' : ' + d.reponsesATraiter.length + ' réponse(s), ' + d.relancesDues.length + ' relance(s)';
 }
 
 function aTraiter_() {
