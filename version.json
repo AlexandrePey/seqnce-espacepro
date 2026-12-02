@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.02.02",
-  "sha256": "FFE7A648B39AC17DC3C09586CE6D683FC7B564AAAA6E6B5DF805E1A9C2F9F75A",
-  "notes": "Gmail : relances envoyées depuis l'autre PC ou le téléphone mieux détectées, relecture complète unique · « À décider » pour les prospects déjà relancés"
+  "version": "2026.12.02.03",
+  "sha256": "96E6DDEC12D0F6E9EA15793F14354C59B82F6CCAF810043D109230252DB21528",
+  "notes": "« À décider » pour les prospects déjà relancés · notifications automatiques (tickets, no-reply) ignorées · synchro Gmail plus fiable"
 }

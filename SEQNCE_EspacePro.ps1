@@ -5834,6 +5834,7 @@ function Sync-Gmail([switch]$Silent) {
                 $sens = 'Reçu'
                 if ($isSent) { $sens = 'Envoyé' }
                 elseif ($subj -match '(?i)r[ée]ponse automatique|automatic reply|auto.?reply|absen|out of office|cong[ée]s|accus[ée] de r[ée]ception|undeliverable|non remis|delivery status') { $sens = 'Auto' }
+                elseif (($from -match '(?i)no-?reply|ne-?pas-?repondre|notification|support@|ticket') -or ([string]$msg.snippet -match '(?i)au-dessus de cette ligne|above this line|votre demande \(?\d+|ticket #?\d+')) { $sens = 'Auto' }
                 [void]$p.Emails.Add([pscustomobject][ordered]@{ Id = [string]$msg.id; ThreadId = [string]$msg.threadId; Date = $date; Sens = $sens; De = $from; Objet = $subj; Extrait = [Net.WebUtility]::HtmlDecode([string]$msg.snippet) })
                 $touched[$p.Id] = $p
                 $linked++

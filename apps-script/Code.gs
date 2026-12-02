@@ -373,6 +373,7 @@ function verifierGmail(jours) {
         var objet = m.getSubject() || '';
         var sens = envoye ? 'Envoyé' : (/r[ée]ponse automatique|automatic reply|auto.?reply|absen|out of office|cong[ée]s|accus[ée] de r[ée]ception|undeliverable|non remis|delivery status/i.test(objet) ? 'Auto' : 'Reçu');
         var extrait = String(m.getPlainBody() || '').replace(/\s+/g, ' ').trim().substring(0, 200);
+        if (sens === 'Reçu' && (/no-?reply|ne-?pas-?repondre|notification|support@|ticket/i.test(de) || /au-dessus de cette ligne|above this line|votre demande \(?\d+|ticket #?\d+/i.test(extrait))) sens = 'Auto';
         p.Emails = p.Emails || [];
         p.Emails.push({ Id: id, ThreadId: th.getId(), Date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd HH:mm'), Sens: sens, De: de, Objet: objet, Extrait: extrait });
         connus[id] = 1; touches[p.Id] = p; n++;
