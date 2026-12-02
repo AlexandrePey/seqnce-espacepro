@@ -93,8 +93,15 @@ function dossier_() {
 }
 
 function fichier_(nom) {
-  var it = dossier_().getFilesByName(nom);
-  return it.hasNext() ? it.next() : null;
+  // Le PC enregistre via un fichier temporaire : Google Drive cree alors un NOUVEAU fichier a chaque sauvegarde
+  // et met l'ancien a la corbeille. On prend donc le fichier non supprime le plus recent.
+  var it = dossier_().getFilesByName(nom), best = null;
+  while (it.hasNext()) {
+    var f = it.next();
+    if (f.isTrashed()) continue;
+    if (!best || f.getLastUpdated() > best.getLastUpdated()) best = f;
+  }
+  return best;
 }
 
 function lire_(nom, defaut) {
