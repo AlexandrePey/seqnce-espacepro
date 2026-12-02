@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.02.03",
-  "sha256": "96E6DDEC12D0F6E9EA15793F14354C59B82F6CCAF810043D109230252DB21528",
-  "notes": "« À décider » pour les prospects déjà relancés · notifications automatiques (tickets, no-reply) ignorées · synchro Gmail plus fiable"
+  "version": "2026.12.02.04",
+  "sha256": "A5B20CB0C72A97BFA6BB297728FDDEA76C815B09BFFACAA6B2BEDCEEC5593C61",
+  "notes": "Nouveaux prospects : les premiers mails envoyés à des adresses absentes de ta base sont repérés dans Gmail et proposés à l'ajout"
 }

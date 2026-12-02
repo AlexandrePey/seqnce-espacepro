@@ -5866,10 +5866,182 @@ function Sync-Gmail([switch]$Silent) {
             $names = (@($newReplies) | Select-Object -First 12) -join "`n• "
             Show-Msg ("{0} nouvelle(s) réponse(s) :`n`n• {1}`n`nElles sont dans « À traiter » (tableau de bord)." -f $newReplies.Count, $names) | Out-Null
         } elseif (-not $Silent) { Show-Msg $summary | Out-Null }
+
+        # 4) Nouveaux prospects : premiers mails envoyes a des adresses absentes de la base
+        try {
+            Set-Status 'Gmail : recherche des nouveaux contacts…'
+            $cands = @(Find-NewGmailContacts $byEmail $byDom $me)
+            if ($cands.Count -gt 0) {
+                $sig = (@($cands | ForEach-Object { $_.Email }) | Sort-Object) -join ';'
+                if (-not $Silent -or $sig -ne $script:NewContactsShown) {
+                    $script:NewContactsShown = $sig
+                    Show-NewContactsDialog $cands
+                }
+            }
+            Set-Status $summary
+        } catch { Write-Log ("Nouveaux contacts Gmail : {0}" -f $_.Exception.Message) }
     } finally {
         $script:Syncing = $false
         $ui.BtnGmail.IsEnabled = $true
         Update-GmailUi
+    }
+}
+
+# =====================================================================
+#  Nouveaux prospects reperes dans Gmail
+# =====================================================================
+$NewScanFile = Join-Path $DataDir 'gmail_nouveaux_contacts.json'
+function Read-NewScan {
+    $st = @{ Vus = @{}; Ignores = @{} }
+    if (Test-Path -LiteralPath $NewScanFile) {
+        try {
+            $d = (New-Serializer).DeserializeObject([IO.File]::ReadAllText($NewScanFile, [Text.Encoding]::UTF8))
+            foreach ($k in @($d['Vus'])) { if ($k) { $st.Vus[[string]$k] = 1 } }
+            foreach ($k in @($d['Ignores'])) { if ($k) { $st.Ignores[[string]$k] = 1 } }
+        } catch { }
+    }
+    return $st
+}
+function Save-NewScan($st) {
+    $vus = @($st.Vus.Keys); if ($vus.Count -gt 3000) { $vus = $vus[($vus.Count - 3000)..($vus.Count - 1)] }
+    $o = @{ Vus = $vus; Ignores = @($st.Ignores.Keys) }
+    try { [IO.File]::WriteAllText($NewScanFile, (New-Serializer).Serialize($o), (New-Object Text.UTF8Encoding($false))) } catch { }
+}
+function Get-NameGuess([string]$Header, [string]$Addr) {
+    $n = ''
+    if ($Header -match '^\s*"?([^"<]+?)"?\s*<') { $n = $Matches[1].Trim() }
+    if ($n -and $n -notmatch '@') { return $n }
+    $d = Get-Domain $Addr
+    if ($d) { $base = ($d -split '\.')[0] } else { $base = ($Addr -split '@')[0] }
+    $base = ($base -replace '[-_.]+', ' ') -replace '\d+$', ''
+    return $Culture.TextInfo.ToTitleCase($base.Trim())
+}
+function Find-NewGmailContacts($byEmail, $byDom, [string]$me) {
+    $st = Read-NewScan
+    $q = 'in:sent newer_than:30d'
+    $ids = New-Object System.Collections.ArrayList
+    $pageToken = $null
+    do {
+        $path = 'messages?maxResults=200&q=' + [uri]::EscapeDataString($q)
+        if ($pageToken) { $path += '&pageToken=' + $pageToken }
+        $res = Invoke-Gmail $path
+        foreach ($m in @($res.messages)) { if ($m -and -not $st.Vus.ContainsKey([string]$m.id)) { [void]$ids.Add([string]$m.id) } }
+        $pageToken = $res.nextPageToken
+    } while ($pageToken -and $ids.Count -lt 400)
+    $found = [ordered]@{}
+    foreach ($id in $ids) {
+        Start-Sleep -Milliseconds 120
+        $msg = Invoke-Gmail ('messages/{0}?format=metadata&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject' -f $id)
+        $hdr = @{}
+        foreach ($h in @($msg.payload.headers)) { if ($h) { $hdr[[string]$h.name] = [string]$h.value } }
+        $subj = [string]$hdr['Subject']
+        $to = Get-Addresses $hdr['To']
+        $keep = $true
+        if ($to.Count -eq 0 -or $subj -match '^(?i)\s*(re|tr|fwd?|rép)\s*:' -or $subj -match '(?i)facture|devis n|bon de commande') { $keep = $false }
+        $addr = ''
+        if ($keep) {
+            foreach ($a in $to) {
+                if ($a -eq $me) { continue }
+                if ($byEmail.ContainsKey($a)) { $addr = ''; break }
+                $d = Get-Domain $a
+                if ($d -and $byDom.ContainsKey($d)) { $addr = ''; break }
+                if (-not $addr) { $addr = $a }
+            }
+        }
+        if (-not $addr -or $st.Ignores.ContainsKey($addr)) { $st.Vus[$id] = 1; continue }
+        if ($found.Contains($addr)) { $st.Vus[$id] = 1; continue }
+        $toHdr = ([string]$hdr['To'] -split ',')[0]
+        $date = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$msg.internalDate).LocalDateTime.ToString('yyyy-MM-dd HH:mm')
+        $found[$addr] = [pscustomobject]@{ Email = $addr; Nom = (Get-NameGuess $toHdr $addr); Objet = $subj; Date = $date; Id = [string]$msg.id; ThreadId = [string]$msg.threadId; Extrait = [Net.WebUtility]::HtmlDecode([string]$msg.snippet) }
+    }
+    Save-NewScan $st
+    return @($found.Values | Sort-Object Date)
+}
+function Add-ProspectFromMail($c, [string]$Nom) {
+    $p = New-Prospect
+    $p.Entreprise = $Nom; $p.Email = $c.Email; $p.Statut = 'Premier mail envoyé'
+    $j = $c.Date.Substring(0, 10)
+    $p.PremierContact = $j; $p.DernierContact = $j
+    $p.ProchaineRelance = (ConvertFrom-IsoDate $j).AddDays(14).ToString('yyyy-MM-dd')
+    $p.LienGmail = Get-GmailUrl $c.ThreadId; $p.Source = 'Gmail'
+    $p.Cree = (Get-Date).ToString('dd/MM/yyyy'); $p.Modifie = (Get-Date).ToString('dd/MM/yyyy HH:mm') + ' (Gmail)'
+    [void]$p.Emails.Add([pscustomobject][ordered]@{ Id = $c.Id; ThreadId = $c.ThreadId; Date = $c.Date; Sens = 'Envoyé'; De = $script:GmailState.Email; Objet = $c.Objet; Extrait = $c.Extrait })
+    [void]$p.Historique.Add([pscustomobject][ordered]@{ Date = $c.Date; Type = 'Envoi'; Texte = ('Premier mail envoyé : « {0} » (repéré dans Gmail)' -f $c.Objet); Source = 'Gmail'; Lien = $p.LienGmail })
+    [void]$script:Prospects.Add($p)
+}
+function Show-NewContactsDialog($Cands) {
+    $dx = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Nouveaux prospects · SEQNCE Studio" Width="820" Height="620" WindowStartupLocation="CenterOwner"
+        Background="#111114" Foreground="#EDEDED" FontFamily="Segoe UI" FontSize="13" ResizeMode="CanResizeWithGrip">
+  <Grid Margin="22,18,22,18">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <StackPanel>
+      <TextBlock x:Name="NcTitle" FontSize="22" FontWeight="SemiBold"/>
+      <TextBlock Text="Premiers mails envoyés ces 30 derniers jours à des adresses qui ne sont pas encore dans ta base. Coche ceux à ajouter (tu peux corriger le nom). Les non cochés ne te seront plus proposés." Foreground="#8E8E99" TextWrapping="Wrap" Margin="0,4,0,12"/>
+    </StackPanel>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="NcList"/></ScrollViewer>
+    <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
+      <Button x:Name="NcAll" Content="Tout cocher / décocher" Padding="12,6"/>
+      <Button x:Name="NcLater" DockPanel.Dock="Right" Content="Plus tard" Padding="14,6" Margin="6,0,0,0"/>
+      <Button x:Name="NcAdd" DockPanel.Dock="Right" Content="Ajouter les cochés" Padding="14,6"/>
+    </DockPanel>
+  </Grid>
+</Window>
+'@
+    [xml]$x = $dx
+    $dlg = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $x))
+    try { $dlg.Resources.MergedDictionaries.Add($script:window.Resources) } catch { }
+    $dlg.Owner = $script:window
+    try { $dlg.Icon = $script:window.Icon } catch { }
+    $lst = $dlg.FindName('NcList')
+    $dlg.FindName('NcTitle').Text = '{0} nouveau(x) contact(s) trouvé(s) dans Gmail' -f $Cands.Count
+    $btnAdd = $dlg.FindName('NcAdd')
+    try { $btnAdd.Style = $script:window.FindResource('AccentButton') } catch { }
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($c in $Cands) {
+        $b = New-Object Windows.Controls.Border
+        $b.Background = Get-Brush '#1A1A1F'; $b.BorderBrush = Get-Brush '#2A2A33'; $b.BorderThickness = 1; $b.CornerRadius = 8
+        $b.Padding = '12,8'; $b.Margin = '0,0,0,8'
+        $g = New-Object Windows.Controls.DockPanel
+        $cb = New-Object Windows.Controls.CheckBox
+        $cb.IsChecked = $true; $cb.VerticalAlignment = 'Center'; $cb.Margin = '0,0,12,0'
+        [Windows.Controls.DockPanel]::SetDock($cb, 'Left'); [void]$g.Children.Add($cb)
+        $sp = New-Object Windows.Controls.StackPanel
+        $tb = New-Object Windows.Controls.TextBox
+        $tb.Text = $c.Nom; $tb.FontWeight = [Windows.FontWeights]::SemiBold; $tb.Width = 360; $tb.HorizontalAlignment = 'Left'
+        $tb.Background = Get-Brush '#0D0D10'; $tb.Foreground = Get-Brush '#FFFFFF'; $tb.BorderBrush = Get-Brush '#33333D'; $tb.Padding = '6,3'
+        [void]$sp.Children.Add($tb)
+        $t2 = New-Object Windows.Controls.TextBlock
+        $t2.Text = '{0}  ·  envoyé {1}  ·  « {2} »' -f $c.Email, (Format-FrDT $c.Date), (Limit-Text $c.Objet 70)
+        $t2.Foreground = Get-Brush '#8E8E99'; $t2.FontSize = 11.5; $t2.Margin = '0,4,0,0'; $t2.TextTrimming = 'CharacterEllipsis'
+        [void]$sp.Children.Add($t2)
+        [void]$g.Children.Add($sp)
+        $b.Child = $g
+        [void]$lst.Children.Add($b)
+        [void]$rows.Add(@{ Cand = $c; Check = $cb; Name = $tb })
+    }
+    $script:NcRows = $rows; $script:NcDlg = $dlg; $script:NcResult = ''
+    $dlg.FindName('NcAll').Add_Click({ $all = @($script:NcRows | Where-Object { $_.Check.IsChecked }).Count -lt $script:NcRows.Count; foreach ($r in $script:NcRows) { $r.Check.IsChecked = $all } })
+    $dlg.FindName('NcLater').Add_Click({ $script:NcDlg.Close() })
+    $btnAdd.Add_Click({ $script:NcResult = 'add'; $script:NcDlg.Close() })
+    [void]$dlg.ShowDialog()
+    if ($script:NcResult -ne 'add') { return }
+    $st = Read-NewScan
+    $n = 0
+    foreach ($r in $rows) {
+        $c = $r.Cand
+        if ($r.Check.IsChecked) {
+            $nom = $r.Name.Text.Trim(); if (-not $nom) { $nom = $c.Email }
+            Add-ProspectFromMail $c $nom; $n++
+        } else { $st.Ignores[$c.Email] = 1 }
+        $st.Vus[$c.Id] = 1
+    }
+    Save-NewScan $st
+    if ($n -gt 0) {
+        Save-Prospects
+        Update-ProspectGrid; Update-Dashboard; Update-Calendar
+        Set-Status ('{0} nouveau(x) prospect(s) ajouté(s) depuis Gmail · relance prévue 14 jours après le premier mail' -f $n)
     }
 }
 
