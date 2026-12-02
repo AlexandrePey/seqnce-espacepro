@@ -390,8 +390,30 @@ function verifierGmail(jours) {
         connus[id] = 1; touches[p.Id] = p; n++;
       });
     });
+    // mails revenus en erreur -> « Mail non distribué », plus de relance
+    var rebondsVus = JSON.parse(PropertiesService.getScriptProperties().getProperty('rebondsVus') || '[]');
+    GmailApp.search('from:(mailer-daemon OR postmaster) newer_than:' + jours + 'd', 0, 50).forEach(function (th) {
+      th.getMessages().forEach(function (m) {
+        var id = m.getId();
+        if (rebondsVus.indexOf(id) >= 0) return;
+        rebondsVus.push(id);
+        var adrs = adresses_(m.getHeader('X-Failed-Recipients'));
+        if (!adrs.length) adrs = adresses_(String(m.getPlainBody() || '').substring(0, 1500)).filter(function (a) { return a !== moi && !/mailer-daemon|postmaster/.test(a); });
+        adrs.forEach(function (a) {
+          var p = parMail[a];
+          if (!p || STATUTS_CLOS.indexOf(p.Statut) >= 0 || p.Statut === 'Mail non distribué') return;
+          statut_(p, 'Mail non distribué');
+          p.ProchaineRelance = '';
+          p.Historique.push({ Date: maintenant_(), Type: 'Suivi', Texte: 'Adresse invalide : mail à ' + a + ' revenu non distribué le ' + Utilities.formatDate(m.getDate(), TZ, 'dd/MM/yyyy') + ' (repéré dans Gmail). Plus de relance prévue.', Source: 'Gmail', Lien: '' });
+          p.Modifie = modifie_().replace('téléphone', 'Gmail');
+          touches[p.Id] = touches[p.Id] || p; n++;
+        });
+      });
+    });
+    PropertiesService.getScriptProperties().setProperty('rebondsVus', JSON.stringify(rebondsVus.slice(-300)));
+
     var ids = Object.keys(touches);
-    ids.forEach(function (k) { majDepuisMails_(touches[k]); });
+    ids.forEach(function (k) { if (touches[k].Emails) majDepuisMails_(touches[k]); });
     if (ids.length) ecrire_('prospects.json', list);
     PropertiesService.getScriptProperties().setProperty('derniereVerifGmail', maintenant_());
     return n + ' e-mail(s) rattaché(s) à ' + ids.length + ' prospect(s)';

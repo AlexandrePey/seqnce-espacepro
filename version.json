@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.02.04",
-  "sha256": "A5B20CB0C72A97BFA6BB297728FDDEA76C815B09BFFACAA6B2BEDCEEC5593C61",
-  "notes": "Nouveaux prospects : les premiers mails envoyés à des adresses absentes de ta base sont repérés dans Gmail et proposés à l'ajout"
+  "version": "2026.12.02.05",
+  "sha256": "1950DC13AE105F81DFDD9549A4B381AACC20356D30B4EF90D0186DAA834DB91C",
+  "notes": "Mails revenus en erreur : la fiche passe en « Mail non distribué » et sort des relances"
 }

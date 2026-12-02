@@ -5867,7 +5867,13 @@ function Sync-Gmail([switch]$Silent) {
             Show-Msg ("{0} nouvelle(s) réponse(s) :`n`n• {1}`n`nElles sont dans « À traiter » (tableau de bord)." -f $newReplies.Count, $names) | Out-Null
         } elseif (-not $Silent) { Show-Msg $summary | Out-Null }
 
-        # 4) Nouveaux prospects : premiers mails envoyes a des adresses absentes de la base
+        # 4) Mails revenus en erreur (non distribues) -> fiche « Mail non distribue », plus de relance
+        try {
+            $nb = Update-Bounces $byEmail
+            if ($nb -gt 0) { Save-Prospects; Update-ProspectGrid; Update-Dashboard; $summary += (' · {0} adresse(s) invalide(s) repérée(s)' -f $nb) }
+        } catch { Write-Log ("Mails non distribués : {0}" -f $_.Exception.Message) }
+
+        # 5) Nouveaux prospects : premiers mails envoyes a des adresses absentes de la base
         try {
             Set-Status 'Gmail : recherche des nouveaux contacts…'
             $cands = @(Find-NewGmailContacts $byEmail $byDom $me)
@@ -5956,6 +5962,38 @@ function Find-NewGmailContacts($byEmail, $byDom, [string]$me) {
     }
     Save-NewScan $st
     return @($found.Values | Sort-Object Date)
+}
+function Update-Bounces($byEmail) {
+    $st = Read-NewScan
+    $q = 'from:(mailer-daemon OR postmaster) newer_than:30d'
+    $res = Invoke-Gmail ('messages?maxResults=100&q=' + [uri]::EscapeDataString($q))
+    $n = 0
+    foreach ($m in @($res.messages)) {
+        if (-not $m) { continue }
+        $key = 'rebond:' + [string]$m.id
+        if ($st.Vus.ContainsKey($key)) { continue }
+        $msg = Invoke-Gmail ('messages/{0}?format=metadata&metadataHeaders=X-Failed-Recipients&metadataHeaders=Subject' -f $m.id)
+        $hdr = @{}
+        foreach ($h in @($msg.payload.headers)) { if ($h) { $hdr[[string]$h.name] = [string]$h.value } }
+        $addrs = @(Get-Addresses $hdr['X-Failed-Recipients'])
+        if ($addrs.Count -eq 0) { $addrs = @(Get-Addresses ([string]$msg.snippet)) }
+        $quand = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$msg.internalDate).LocalDateTime
+        foreach ($a in $addrs) {
+            if (-not $byEmail.ContainsKey($a)) { continue }
+            $p = $byEmail[$a]
+            if ($StatutsClos -contains $p.Statut -or $p.Statut -eq 'Mail non distribué') { continue }
+            # un envoi reussi apres le rebond (autre adresse) : on ne touche pas
+            if ($p.DerniereReponse -and $p.DerniereReponse -gt $quand.ToString('yyyy-MM-dd HH:mm')) { continue }
+            Set-ProspectStatut $p 'Mail non distribué'
+            $p.ProchaineRelance = ''
+            Add-Hist $p 'Suivi' ('Adresse invalide : mail à {0} revenu non distribué le {1} (repéré dans Gmail). Plus de relance prévue.' -f $a, $quand.ToString('dd/MM/yyyy')) 'Gmail' (Get-GmailUrl ([string]$msg.threadId))
+            $p.Modifie = (Get-Date).ToString('dd/MM/yyyy HH:mm') + ' (Gmail)'
+            $n++
+        }
+        $st.Vus[$key] = 1
+    }
+    Save-NewScan $st
+    return $n
 }
 function Add-ProspectFromMail($c, [string]$Nom) {
     $p = New-Prospect
