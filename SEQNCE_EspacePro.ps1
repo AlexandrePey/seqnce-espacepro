@@ -2971,11 +2971,18 @@ function Complete-Todo([string]$Id, [string]$Action) {
     } else {
         switch ($Action) {
             'rel-sent'  {
+                $dejaRel = @($p.Historique | Where-Object { $_.Type -eq 'Relance' }).Count -gt 0
                 Set-ProspectStatut $p 'Relancé'
-                Add-Hist $p 'Relance' 'Relance envoyée' 'Espace Pro'
                 $p.DernierContact = $todayIso
-                $p.ProchaineRelance = (Get-Date).Date.AddDays(7).ToString('yyyy-MM-dd')
-                $msg = 'relance notée, prochaine dans 7 jours'
+                if ($dejaRel) {
+                    Add-Hist $p 'Relance' 'Dernière relance envoyée · plus de relance prévue' 'Espace Pro'
+                    $p.ProchaineRelance = ''
+                    $msg = 'dernière relance notée, plus de relance prévue'
+                } else {
+                    Add-Hist $p 'Relance' 'Relance envoyée' 'Espace Pro'
+                    $p.ProchaineRelance = (Get-Date).Date.AddDays(14).ToString('yyyy-MM-dd')
+                    $msg = 'relance notée, dernière relance possible dans 14 jours'
+                }
             }
             'rel-later' {
                 $p.ProchaineRelance = (Get-Date).Date.AddDays(7).ToString('yyyy-MM-dd')
@@ -3013,8 +3020,11 @@ function New-DoneButton([string]$Id, [string]$Kind) {
             @('rep-stop', 'À ne plus relancer')
         )
     } else {
+        $pp = Get-ProspectById $Id
+        $dejaRel = $pp -and @($pp.Historique | Where-Object { $_.Type -eq 'Relance' }).Count -gt 0
+        if ($dejaRel) { $lblSent = "J'ai fait la dernière relance → fin du suivi" } else { $lblSent = "J'ai relancé → prochaine relance dans 14 j" }
         $opts = @(
-            @('rel-sent', "J'ai relancé → prochaine relance dans 7 j"),
+            @('rel-sent', $lblSent),
             @('rel-later', 'Repousser de 7 jours'),
             @('rel-none', 'Ne plus prévoir de relance'),
             @('rel-stop', 'À ne plus relancer (sortir du suivi)')
@@ -3267,7 +3277,16 @@ function Update-TodoList {
             }
             if ($days -le 0) { $when = "aujourd'hui"; $tag = "AUJOURD'HUI"; $tagColor = '#FFB347' }
             else { $when = 'depuis le {0} ({1} j de retard)' -f $d.ToString('dd/MM'), $days; $tag = 'EN RETARD'; $tagColor = '#FF5A50' }
-            $todo = 'Relance prévue {0} : envoyer une relance courte, puis « ✓ Traité » (ou repousser).' -f $when
+            if ($nbRel -gt 0) {
+                $lastRel = Format-When $p.DernierContact
+                $tag = 'À DÉCIDER'; $tagColor = '#E0B84A'
+                $todo = 'Pas de réponse à ta relance {0}. À toi de choisir : une dernière relance très courte, ou « ✓ Traité ▸ Ne plus prévoir de relance ».' -f $lastRel
+                $warn = ''
+            } elseif ($days -gt 30) {
+                $todo = 'Relance prévue {0} : c''est tard pour une relance classique. Soit un dernier message court (« je me permets de revenir vers vous… »), soit « ✓ Traité ▸ Ne plus prévoir de relance ».' -f $when
+            } else {
+                $todo = 'Relance prévue {0} : envoyer une relance courte, puis « ✓ Traité » (ou repousser).' -f $when
+            }
             $url = ''
             $lastAny = @($p.Emails | Sort-Object Date) | Select-Object -Last 1
             if ($lastAny) { $url = Get-GmailUrl $lastAny.ThreadId }

@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.01.01",
-  "sha256": "732EACC8C6AB0EE18CCAE5BE702406053681055CC502B1138857E4459A515C38",
-  "notes": "Mises à jour automatiques activées"
+  "version": "2026.12.02.01",
+  "sha256": "7595BB3355385A7DD89DC5747418CE7AFB3DC4211F677EDF0092BF2DA1147E50",
+  "notes": "À traiter : les prospects déjà relancés passent en « À décider » (plus de 2e relance automatique)"
 }
