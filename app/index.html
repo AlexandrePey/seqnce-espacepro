@@ -354,16 +354,29 @@ function renderHome() {
       '<div class="row"><div class="grow name">' + esc(p.Entreprise) + '</div><span class="tag" style="color:' + (deja ? 'var(--green)' : 'var(--red2)') + '">' + (deja ? 'DÉJÀ RÉPONDU' : 'À RÉPONDRE') + '</span></div>' +
       '<div class="txt">' + txt + '</div>' +
       '<div class="btns" onclick="event.stopPropagation()">' + (lr && lr.ThreadId ? '<a class="btn" href="' + gmailUrl(lr.ThreadId) + '" target="_blank">Voir le mail</a>' : '') +
-      '<button class="btn red" onclick="act(\'' + p.Id + '\',\'traite\')">✓ Traité</button><button class="btn" onclick="act(\'' + p.Id + '\',\'traite-discussion\')">Répondu</button></div></div>';
+      '<button class="btn red" onclick="act(\'' + p.Id + '\',\'traite\')">✓ Traité</button><button class="btn" onclick="act(\'' + p.Id + '\',\'traite-discussion\')">Répondu</button><button class="btn" onclick="act(\'' + p.Id + '\',\'statut\',\'Refus\')">Refus</button></div></div>';
   });
   rels.forEach(function (p) {
     var e = relanceEtat(p), d = parseIso(p.ProchaineRelance), late = Math.round((parseIso(t) - d) / 864e5);
-    html += '<div class="card bar" style="--c:' + (e === 'retard' ? 'var(--red2)' : '#FFB347') + '" onclick="openP(\'' + p.Id + '\')">' +
-      '<div class="row"><div class="grow name">' + esc(p.Entreprise) + '</div><span class="tag" style="color:' + (e === 'retard' ? 'var(--red2)' : '#FFB347') + '">' + (e === 'retard' ? 'EN RETARD' : "AUJOURD'HUI") + '</span></div>' +
-      '<div class="txt">' + (p.PremierContact ? 'Premier mail ' + quand(p.PremierContact) + ' · ' : '') + (p.DernierContact ? 'dernier envoi ' + quand(p.DernierContact) : '') + ' · pas de réponse.</div>' +
-      '<div class="todo" style="--c:#E5E5EA">→ Relance prévue ' + (e === 'retard' ? 'depuis le ' + fr(p.ProchaineRelance) + ' (' + late + ' j)' : "aujourd'hui") + '</div>' +
+    var nbRel = (p.Envois || []).filter(function (x) { return x[0] === 'Relance'; }).length;
+    var col = e === 'retard' ? 'var(--red2)' : '#FFB347', tag = e === 'retard' ? 'EN RETARD' : "AUJOURD'HUI";
+    var quandRel = e === 'retard' ? 'depuis le ' + fr(p.ProchaineRelance) + ' (' + late + ' j)' : "aujourd'hui";
+    var todo = '→ Relance prévue ' + quandRel + ' : une relance courte.';
+    var bFaite = 'Relance faite';
+    if (nbRel > 0) {
+      col = 'var(--yellow)'; tag = 'À DÉCIDER'; bFaite = 'Dernière relance faite';
+      todo = '→ Pas de réponse à ta relance ' + quand(p.DernierContact) + '. Une dernière relance très courte, ou « Plus de relance ».';
+    } else if (late > 30) {
+      todo = '→ Relance prévue ' + quandRel + ' : c’est tard. Un dernier message court, ou « Plus de relance ».';
+    }
+    html += '<div class="card bar" style="--c:' + col + '" onclick="openP(\'' + p.Id + '\')">' +
+      '<div class="row"><div class="grow name">' + esc(p.Entreprise) + '</div><span class="tag" style="color:' + col + '">' + tag + '</span></div>' +
+      '<div class="txt">' + (p.PremierContact ? 'Premier mail ' + quand(p.PremierContact) + ' · ' : '') + (nbRel ? nbRel + ' relance(s) · ' : '') + (p.DernierContact ? 'dernier envoi ' + quand(p.DernierContact) : '') + ' · pas de réponse.</div>' +
+      '<div class="todo" style="--c:#E5E5EA">' + todo + '</div>' +
       '<div class="btns" onclick="event.stopPropagation()">' + (p.Email ? '<a class="btn" href="mailto:' + esc(p.Email) + '">Écrire</a>' : '') +
-      '<button class="btn red" onclick="act(\'' + p.Id + '\',\'relance-faite\')">Relance faite</button><button class="btn" onclick="act(\'' + p.Id + '\',\'relance-plus-tard\')">+7 jours</button></div></div>';
+      '<button class="btn red" onclick="act(\'' + p.Id + '\',\'relance-faite\')">' + bFaite + '</button>' +
+      (nbRel ? '' : '<button class="btn" onclick="act(\'' + p.Id + '\',\'relance-plus-tard\')">+7 jours</button>') +
+      '<button class="btn" onclick="act(\'' + p.Id + '\',\'relance-aucune\')">Plus de relance</button></div></div>';
   });
   $('todoList').innerHTML = html || '<div class="card empty"><b>Tout est à jour 📸</b>Aucune réponse ni relance en attente.</div>';
 
@@ -454,7 +467,7 @@ function act(id, action, val) {
   if (busy) return;
   if (action === 'note' && !String(val || '').trim()) { toast('Écris d’abord ta note.', true); return; }
   busy = true;
-  var labels = { 'traite': 'Marqué comme traité', 'traite-discussion': 'Passé en « En discussion »', 'relance-faite': 'Relance notée · prochaine dans 7 j', 'relance-plus-tard': 'Relance repoussée de 7 jours', 'note': 'Note ajoutée', 'statut': 'Statut mis à jour', 'relance-date': 'Relance mise à jour' };
+  var labels = { 'traite': 'Marqué comme traité', 'traite-discussion': 'Passé en « En discussion »', 'relance-faite': 'Relance notée', 'relance-aucune': 'Plus de relance prévue', 'relance-plus-tard': 'Relance repoussée de 7 jours', 'note': 'Note ajoutée', 'statut': 'Statut mis à jour', 'relance-date': 'Relance mise à jour' };
   toast('Enregistrement…');
   call('majProspect', id, action, val || '').then(function (np) {
     for (var i = 0; i < D.prospects.length; i++) if (D.prospects[i].Id === id) D.prospects[i] = np;

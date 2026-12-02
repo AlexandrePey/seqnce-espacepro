@@ -165,10 +165,12 @@ function statut_(p, nouveau) {
   if (!nouveau || p.Statut === nouveau) return;
   hist_(p, 'Suivi', 'Statut : ' + p.Statut + ' → ' + nouveau);
   p.Statut = nouveau;
-  if (STATUTS_CLOS.indexOf(nouveau) >= 0) p.ProchaineRelance = '';
+  if (STATUTS_CLOS.indexOf(nouveau) >= 0) { p.ProchaineRelance = ''; if (p.ATraiter) { p.ATraiter = ''; p.TraiteLe = maintenant_(); } }
 }
 
-/** action : note | statut | traite | traite-discussion | relance-faite | relance-plus-tard | relance-date */
+function nbRelances_(p) { return (p.Historique || []).filter(function (x) { return x.Type === 'Relance'; }).length; }
+
+/** action : note | statut | traite | traite-discussion | relance-faite | relance-aucune | relance-plus-tard | relance-date */
 function majProspect_(id, action, valeur) {
   return avecVerrou_(function () {
     var list = lire_('prospects.json', []);
@@ -195,10 +197,15 @@ function majProspect_(id, action, valeur) {
         statut_(p, 'En discussion');
         break;
       case 'relance-faite':
+        var deja = nbRelances_(p) > 0;
         statut_(p, 'Relancé');
-        hist_(p, 'Relance', 'Relance envoyée');
         p.DernierContact = aujourdhui_();
-        p.ProchaineRelance = plusJours_(7);
+        if (deja) { hist_(p, 'Relance', 'Dernière relance envoyée · plus de relance prévue'); p.ProchaineRelance = ''; }
+        else { hist_(p, 'Relance', 'Relance envoyée'); p.ProchaineRelance = plusJours_(14); }
+        break;
+      case 'relance-aucune':
+        p.ProchaineRelance = '';
+        hist_(p, 'Suivi', 'Relance annulée (plus de relance prévue)');
         break;
       case 'relance-plus-tard':
         p.ProchaineRelance = plusJours_(7);
@@ -315,4 +322,107 @@ function marquerUrssafDeclaree_(cle) {
 function testerConnexion() {
   var d = getData_();
   Logger.log('OK : %s prospects, %s rendez-vous, %s recettes', d.prospects.length, d.events.length, d.recettes.length);
+}
+
+
+/* ---------- vérification Gmail automatique (toutes les 10 min, même PC éteints) ----------
+ * À lancer UNE fois depuis l'éditeur : installerVerifGmail (Google demande l'autorisation de lire Gmail).
+ * Repère les mails envoyés aux prospects (relances) et leurs réponses, comme la synchro des PC.
+ */
+var DOMAINES_GENERIQUES = ['gmail.com', 'googlemail.com', 'hotmail.com', 'hotmail.fr', 'outlook.com', 'outlook.fr', 'live.com', 'live.fr',
+  'yahoo.com', 'yahoo.fr', 'orange.fr', 'wanadoo.fr', 'free.fr', 'sfr.fr', 'laposte.net', 'icloud.com', 'me.com', 'msn.com', 'aol.com', 'neuf.fr', 'bbox.fr'];
+var STATUTS_ATTENTE = ['À contacter', 'Premier mail envoyé', 'Relancé', 'À relancer', 'À vérifier', 'Mail non distribué'];
+
+function installerVerifGmail() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'verifierGmail') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('verifierGmail').timeBased().everyMinutes(10).create();
+  var r = verifierGmail(45);
+  Logger.log('Vérification Gmail installée (toutes les 10 min). Premier passage : ' + r);
+}
+
+function adresses_(s) { return (String(s || '').toLowerCase().match(/[\w.+'-]+@[\w-]+(?:\.[\w-]+)+/g) || []); }
+function domaine_(a) { var d = (a.split('@')[1] || '').replace(/^www\./, ''); return (d.indexOf('.') > 0 && DOMAINES_GENERIQUES.indexOf(d) < 0) ? d : ''; }
+
+function verifierGmail(jours) {
+  jours = (typeof jours === 'number' && jours > 0) ? jours : 3;
+  return avecVerrou_(function () {
+    var moi = Session.getEffectiveUser().getEmail().toLowerCase();
+    var list = lire_('prospects.json', []);
+    var parMail = {}, parDom = {}, connus = {};
+    list.forEach(function (p) {
+      [p.Email, p.Email2].forEach(function (e) {
+        if (!e) return;
+        var k = String(e).trim().toLowerCase(); parMail[k] = p;
+        var d = domaine_(k); if (d && !parDom[d]) parDom[d] = p;
+      });
+      (p.Emails || []).forEach(function (m) { connus[m.Id] = 1; });
+    });
+    var touches = {}, n = 0;
+    var threads = GmailApp.search('newer_than:' + jours + 'd -in:chats', 0, 200);
+    threads.forEach(function (th) {
+      th.getMessages().forEach(function (m) {
+        var id = m.getId();
+        if (connus[id]) return;
+        var de = m.getFrom(), deA = adresses_(de);
+        var envoye = deA.indexOf(moi) >= 0;
+        var cands = envoye ? adresses_(m.getTo() + ' ' + m.getCc()) : deA;
+        var p = null, i;
+        for (i = 0; i < cands.length && !p; i++) p = parMail[cands[i]] || null;
+        for (i = 0; i < cands.length && !p; i++) { var d = domaine_(cands[i]); if (d) p = parDom[d] || null; }
+        if (!p) return;
+        var objet = m.getSubject() || '';
+        var sens = envoye ? 'Envoyé' : (/r[ée]ponse automatique|automatic reply|auto.?reply|absen|out of office|cong[ée]s|accus[ée] de r[ée]ception|undeliverable|non remis|delivery status/i.test(objet) ? 'Auto' : 'Reçu');
+        var extrait = String(m.getPlainBody() || '').replace(/\s+/g, ' ').trim().substring(0, 200);
+        p.Emails = p.Emails || [];
+        p.Emails.push({ Id: id, ThreadId: th.getId(), Date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd HH:mm'), Sens: sens, De: de, Objet: objet, Extrait: extrait });
+        connus[id] = 1; touches[p.Id] = p; n++;
+      });
+    });
+    var ids = Object.keys(touches);
+    ids.forEach(function (k) { majDepuisMails_(touches[k]); });
+    if (ids.length) ecrire_('prospects.json', list);
+    PropertiesService.getScriptProperties().setProperty('derniereVerifGmail', maintenant_());
+    return n + ' e-mail(s) rattaché(s) à ' + ids.length + ' prospect(s)';
+  });
+}
+
+function majDepuisMails_(p) {
+  p.Emails.sort(function (a, b) { return a.Date < b.Date ? -1 : a.Date > b.Date ? 1 : 0; });
+  var env = p.Emails.filter(function (x) { return x.Sens === 'Envoyé'; });
+  var rec = p.Emails.filter(function (x) { return x.Sens === 'Reçu'; });
+  if (env.length) {
+    var ld = env[env.length - 1].Date.substring(0, 10);
+    if (!p.DernierContact || ld > p.DernierContact) p.DernierContact = ld;
+    if (!p.PremierContact) p.PremierContact = env[0].Date.substring(0, 10);
+    // relance faite : un envoi le jour prevu ou apres
+    if (p.ProchaineRelance && p.DernierContact >= p.ProchaineRelance && STATUTS_CLOS.indexOf(p.Statut) < 0) {
+      var premiere = ['À contacter', 'Premier mail envoyé', 'À relancer', 'À vérifier'].indexOf(p.Statut) >= 0;
+      var quand = env[env.length - 1].Date.split(' ')[0].split('-').reverse().join('/');
+      if (premiere) {
+        statut_(p, 'Relancé');
+        var d = new Date(p.DernierContact + 'T12:00:00'); d.setDate(d.getDate() + 14);
+        p.ProchaineRelance = Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+        p.Historique.push({ Date: maintenant_(), Type: 'Relance', Texte: 'Relance envoyée le ' + quand + ' (repérée dans Gmail) · dernière relance prévue le ' + p.ProchaineRelance.split('-').reverse().join('/'), Source: 'Gmail', Lien: '' });
+      } else {
+        p.ProchaineRelance = '';
+        p.Historique.push({ Date: maintenant_(), Type: 'Relance', Texte: 'Relance envoyée le ' + quand + ' (repérée dans Gmail) · plus de relance prévue', Source: 'Gmail', Lien: '' });
+      }
+    }
+  }
+  if (rec.length) {
+    var lr = rec[rec.length - 1].Date;
+    if (!p.DerniereReponse || lr > p.DerniereReponse) {
+      p.DerniereReponse = lr;
+      var vrais = p.Emails.filter(function (x) { return x.Sens !== 'Auto'; });
+      if (vrais.length && vrais[vrais.length - 1].Sens === 'Reçu' && STATUTS_CLOS.indexOf(p.Statut) < 0) {
+        p.ATraiter = '1';
+        if (STATUTS_ATTENTE.indexOf(p.Statut) >= 0) {
+          p.Historique = p.Historique || [];
+          p.Historique.push({ Date: maintenant_(), Type: 'Échange', Texte: 'Réponse reçue par e-mail : « ' + rec[rec.length - 1].Objet + ' » (statut précédent : ' + p.Statut + ')', Source: 'Gmail', Lien: '' });
+          p.Statut = 'Réponse reçue';
+        }
+      }
+    }
+  }
+  p.Modifie = modifie_().replace('téléphone', 'Gmail');
 }

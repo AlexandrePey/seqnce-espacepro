@@ -1,7 +1,7 @@
 // SEQNCE Studio · Espace Pro — service worker
 // Réseau d'abord : chaque ouverture récupère la dernière version publiée sur GitHub (mises à jour automatiques).
 // Sans réseau : la dernière version connue de l'appli s'affiche quand même.
-const CACHE = 'seqnce-app-v1';
+const CACHE = 'seqnce-app-v2';
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./', 'index.html', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png']))); });
 self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
 self.addEventListener('fetch', e => {
