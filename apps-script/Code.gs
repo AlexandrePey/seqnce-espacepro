@@ -412,12 +412,28 @@ function verifierGmail(jours) {
     });
     PropertiesService.getScriptProperties().setProperty('rebondsVus', JSON.stringify(rebondsVus.slice(-300)));
 
+    // rattrapage : relances envoyees avant la date prevue (deja rattachees mais pas comptees)
+    list.forEach(function (p) {
+      if (touches[p.Id] || !p.Emails || !p.Emails.length || !p.ProchaineRelance) return;
+      var env = p.Emails.filter(function (x) { return x.Sens === 'Envoyé'; }).sort(function (a, b) { return a.Date < b.Date ? -1 : 1; });
+      if (env.length && STATUTS_CLOS.indexOf(p.Statut) < 0 && p.Statut !== 'Mail non distribué' && relanceFaite_(p, env[env.length - 1])) touches[p.Id] = p;
+    });
     var ids = Object.keys(touches);
     ids.forEach(function (k) { if (touches[k].Emails) majDepuisMails_(touches[k]); });
     if (ids.length) ecrire_('prospects.json', list);
     PropertiesService.getScriptProperties().setProperty('derniereVerifGmail', maintenant_());
     return n + ' e-mail(s) rattaché(s) à ' + ids.length + ' prospect(s)';
   });
+}
+
+function relanceFaite_(p, last) {
+  if (p.DernierContact >= p.ProchaineRelance) return true;
+  if (!last || STATUTS_ATTENTE.indexOf(p.Statut) < 0) return false;
+  var j = String(last.Date).substring(0, 10), lastRelH = '';
+  (p.Historique || []).forEach(function (h) { var d = String(h.Date || '').substring(0, 10); if (h.Type === 'Relance' && /^\d{4}-/.test(d) && d > lastRelH) lastRelH = d; });
+  var lim = new Date(p.ProchaineRelance + 'T12:00:00'); lim.setDate(lim.getDate() - 10);
+  var limite = Utilities.formatDate(lim, TZ, 'yyyy-MM-dd');
+  return j > (p.PremierContact || '') && j > lastRelH && j >= limite && /^\s*(re|tr|fwd?)\s*:/i.test(last.Objet || '');
 }
 
 function majDepuisMails_(p) {
@@ -428,8 +444,8 @@ function majDepuisMails_(p) {
     var ld = env[env.length - 1].Date.substring(0, 10);
     if (!p.DernierContact || ld > p.DernierContact) p.DernierContact = ld;
     if (!p.PremierContact) p.PremierContact = env[0].Date.substring(0, 10);
-    // relance faite : un envoi le jour prevu ou apres
-    if (p.ProchaineRelance && p.DernierContact >= p.ProchaineRelance && STATUTS_CLOS.indexOf(p.Statut) < 0) {
+    // relance faite : un envoi le jour prevu ou apres, ou un « Re: » envoye dans le fil jusqu'a 10 jours avant
+    if (p.ProchaineRelance && STATUTS_CLOS.indexOf(p.Statut) < 0 && p.Statut !== 'Mail non distribué' && relanceFaite_(p, env[env.length - 1])) {
       var premiere = ['À contacter', 'Premier mail envoyé', 'À relancer', 'À vérifier'].indexOf(p.Statut) >= 0;
       var quand = env[env.length - 1].Date.split(' ')[0].split('-').reverse().join('/');
       if (premiere) {

@@ -5697,12 +5697,21 @@ function Get-Addresses([string]$s) {
 }
 
 function Update-RelanceDone($p) {
-    # Une relance est consideree comme faite si un envoi a eu lieu le jour prevu ou apres
+    # Une relance est consideree comme faite si un envoi a eu lieu le jour prevu ou apres,
+    # ou si une reponse (« Re: ») a ete envoyee dans le fil quelques jours avant la date prevue.
     if (-not $p.ProchaineRelance -or -not $p.DernierContact) { return $false }
-    if ($StatutsClos -contains $p.Statut) { return $false }
-    if ($p.DernierContact -lt $p.ProchaineRelance) { return $false }
-    $wasFirst = @('À contacter', 'Premier mail envoyé', 'À relancer', 'À vérifier') -contains $p.Statut
+    if ($StatutsClos -contains $p.Statut -or $p.Statut -eq 'Mail non distribué') { return $false }
     $lastS = @($p.Emails | Where-Object { $_.Sens -eq 'Envoyé' } | Sort-Object Date) | Select-Object -Last 1
+    $fait = $p.DernierContact -ge $p.ProchaineRelance
+    if (-not $fait -and $lastS -and ($StatutsAttenteReponse -contains $p.Statut)) {
+        $j = ([string]$lastS.Date).Substring(0, 10)
+        $lastRelH = ''
+        foreach ($h in @($p.Historique)) { if ($h -and $h.Type -eq 'Relance' -and ([string]$h.Date).Length -ge 10) { $d = ([string]$h.Date).Substring(0, 10); if ($d -match '^\d{4}-' -and $d -gt $lastRelH) { $lastRelH = $d } } }
+        $limite = (ConvertFrom-IsoDate $p.ProchaineRelance).AddDays(-10).ToString('yyyy-MM-dd')
+        if ($j -gt $p.PremierContact -and $j -gt $lastRelH -and $j -ge $limite -and ([string]$lastS.Objet -match '^(?i)\s*(re|tr|fwd?)\s*:')) { $fait = $true }
+    }
+    if (-not $fait) { return $false }
+    $wasFirst = @('À contacter', 'Premier mail envoyé', 'À relancer', 'À vérifier') -contains $p.Statut
     $lien = ''; $quand = Format-Fr $p.DernierContact
     if ($lastS) { $lien = Get-GmailUrl $lastS.ThreadId; $quand = Format-FrDT $lastS.Date }
     if ($wasFirst) {

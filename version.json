@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.02.05",
-  "sha256": "1950DC13AE105F81DFDD9549A4B381AACC20356D30B4EF90D0186DAA834DB91C",
-  "notes": "Mails revenus en erreur : la fiche passe en « Mail non distribué » et sort des relances"
+  "version": "2026.12.03.01",
+  "sha256": "7FD4AF8B901EE0C6C0EDFD27BA1A778668BF27C6B261F84D30D5898021F8B82E",
+  "notes": "Relances envoyées un peu avant la date prévue désormais reconnues (elles sortent d'« À traiter »)"
 }
