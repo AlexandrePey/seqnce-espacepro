@@ -493,10 +493,15 @@ function renderAgenda() {
   keys.forEach(function (k) {
     var d = parseIso(k), lab = k === today() ? "Aujourd'hui" : (Math.round((d - t) / 864e5) === 1 ? 'Demain' : JOURS[d.getDay()].replace(/^./, function (c) { return c.toUpperCase(); }) + ' ' + d.getDate() + ' ' + MOIS[d.getMonth()]);
     html += '<div class="day' + (k === today() ? ' today' : '') + '">' + lab + '</div>';
+    var rels = items[k].filter(function (o) { return o.k === 'rel'; });
+    if (rels.length) items[k] = items[k].filter(function (o) { return o.k !== 'rel'; }).concat([{ k: 'rels', h: '', list: rels }]);
     items[k].sort(function (a, b) { return (a.k === 'ev' || a.k === 'g' ? 0 : 1) - (b.k === 'ev' || b.k === 'g' ? 0 : 1) || a.h.localeCompare(b.h); }).forEach(function (o) {
       if (o.k === 'ev') html += evHtml(o.e);
       else if (o.k === 'g') html += '<div class="ev" style="--c:#4C8BF5" onclick="openG(\'' + esc(o.e.Id) + '\')"><div class="h">' + (o.e.Debut ? esc(o.e.Debut) : 'Journée') + '</div><div class="grow"><div class="name">' + esc(o.e.Titre) + '</div><div class="meta"><span style="color:#8AB4F8">Google Agenda</span>' + (o.e.Lieu ? ' · ' + esc(o.e.Lieu) : '') + '</div></div></div>';
-      else if (o.k === 'rel') html += '<div class="ev" style="--c:#FF8A80" onclick="openP(\'' + o.p.Id + '\')"><div class="h">↻</div><div class="grow"><div class="name">Relance · ' + esc(o.p.Entreprise) + '</div><div class="meta">' + esc(o.p.Statut) + (o.late ? ' · <span style="color:var(--red2)">prévue le ' + fr(o.p.ProchaineRelance) + '</span>' : '') + '</div></div></div>';
+      else if (o.k === 'rels') {
+        var noms = o.list.map(function (r) { return r.p.Entreprise; }), retard = o.list.filter(function (r) { return r.late; }).length;
+        html += '<div class="ev" style="--c:#FF8A80" onclick="go(\'home\'); setTimeout(function () { var t = $(\'todoTitle\'); if (t) t.scrollIntoView({ behavior: \'smooth\' }); }, 120)"><div class="h">↻ ' + o.list.length + '</div><div class="grow"><div class="name">' + o.list.length + ' relance' + (o.list.length > 1 ? 's' : '') + ' à faire' + (retard ? ' · <span style="color:var(--red2)">dont ' + retard + ' en retard</span>' : '') + '</div><div class="meta">' + esc(noms.slice(0, 3).join(', ')) + (noms.length > 3 ? ' +' + (noms.length - 3) : '') + ' · voir « À traiter »</div></div></div>';
+      }
       else html += '<div class="ev" style="--c:#FFB347" onclick="go(\'home\')"><div class="h">€</div><div class="grow"><div class="name">Déclaration URSSAF</div><div class="meta">' + esc(o.u.label) + ' · dernier délai</div></div></div>';
     });
   });
