@@ -232,7 +232,7 @@ function majProspect_(id, action, valeur) {
 }
 
 function ajouterRdv_(rdv) {
-  return avecVerrou_(function () {
+  var r = avecVerrou_(function () {
     if (!rdv || !rdv.Titre || !rdv.Date) throw new Error('Titre et date obligatoires.');
     var events = lire_('rendez-vous.json', []);
     var e = { Id: Utilities.getUuid(), Titre: String(rdv.Titre), Date: rdv.Date, Debut: rdv.Debut || '', Fin: rdv.Fin || '',
@@ -257,6 +257,8 @@ function ajouterRdv_(rdv) {
     ecrire_('rendez-vous.json', events);
     return { event: e, prospect: majP };
   });
+  synchroAgendaSilencieuse_();
+  return r;
 }
 
 function marquerRdvFait_(id, fait) {
@@ -284,11 +286,13 @@ function marquerRdvFait_(id, fait) {
 }
 
 function supprimerRdv_(id) {
-  return avecVerrou_(function () {
+  avecVerrou_(function () {
     var events = lire_('rendez-vous.json', []).filter(function (e) { return e.Id !== id; });
     ecrire_('rendez-vous.json', events);
     return true;
   });
+  synchroAgendaSilencieuse_();
+  return true;
 }
 
 function ajouterRecette_(r) {
@@ -516,4 +520,124 @@ function aTraiter_() {
   });
   relances.sort(function (a, b) { return a.ProchaineRelance < b.ProchaineRelance ? -1 : 1; });
   return { date: auj, reponsesATraiter: reponses, relancesDues: relances };
+}
+
+
+/* ---------- copie des rendez-vous dans Google Agenda (toutes les 10 min, même PC éteints) ----------
+ * À lancer UNE fois depuis l'éditeur : installerAgenda (Google demande l'autorisation d'accéder à l'Agenda).
+ * Sens unique : Espace Pro (iPhone ou PC) → agenda principal du compte Google.
+ * - rdv ajouté (date d'aujourd'hui ou à venir) → événement créé, avec rappels la veille et 1 h avant ;
+ * - rdv modifié → événement mis à jour ; rdv supprimé dans l'Espace Pro → événement supprimé ;
+ * - un événement supprimé à la main dans Google Agenda n'est pas recréé (sauf si le rdv est modifié ensuite).
+ * Le lien rdv ↔ événement est gardé dans les propriétés du script : rendez-vous.json n'est jamais modifié.
+ */
+var AGENDA_PREFIXE = 'agenda_';
+var AGENDA_RAPPELS_MIN = [24 * 60, 60];          // la veille (même heure) et 1 h avant
+var AGENDA_RAPPEL_JOURNEE_MIN = 15 * 60;          // rdv sans heure : la veille à 9 h
+
+function agendaEmpreinte_(e) {
+  return [e.Titre, e.Date, e.Debut, e.Fin, e.Lieu, e.ProspectNom, e.Notes].map(function (x) { return String(x || ''); }).join('|');
+}
+
+function agendaDescription_(e) {
+  var l = [];
+  if (e.ProspectNom) l.push('Prospect : ' + e.ProspectNom);
+  if (e.Notes) l.push(String(e.Notes));
+  l.push('— Ajouté depuis l\'Espace Pro SEQNCE Studio');
+  return l.join('\n\n');
+}
+
+function agendaHeures_(e) {
+  var deb = /^\d{1,2}:\d{2}$/.test(String(e.Debut || '')) ? e.Debut : '';
+  if (!deb) return null;
+  var d1 = Utilities.parseDate(e.Date + ' ' + deb, TZ, 'yyyy-MM-dd HH:mm');
+  var fin = /^\d{1,2}:\d{2}$/.test(String(e.Fin || '')) ? e.Fin : '';
+  var d2 = fin ? Utilities.parseDate(e.Date + ' ' + fin, TZ, 'yyyy-MM-dd HH:mm') : null;
+  if (!d2 || d2 <= d1) d2 = new Date(d1.getTime() + 60 * 60 * 1000);
+  return [d1, d2];
+}
+
+function agendaRappels_(ev, journee) {
+  ev.removeAllReminders();
+  if (journee) ev.addPopupReminder(AGENDA_RAPPEL_JOURNEE_MIN);
+  else AGENDA_RAPPELS_MIN.forEach(function (m) { ev.addPopupReminder(m); });
+}
+
+function agendaCreer_(cal, e) {
+  var h = agendaHeures_(e), ev;
+  var opt = { description: agendaDescription_(e), location: String(e.Lieu || '') };
+  if (h) ev = cal.createEvent(String(e.Titre), h[0], h[1], opt);
+  else ev = cal.createAllDayEvent(String(e.Titre), Utilities.parseDate(e.Date, TZ, 'yyyy-MM-dd'), opt);
+  ev.setTag('espacepro_id', e.Id);
+  agendaRappels_(ev, !h);
+  return ev;
+}
+
+function agendaMaj_(ev, e) {
+  var h = agendaHeures_(e);
+  ev.setTitle(String(e.Titre));
+  if (h) ev.setTime(h[0], h[1]);
+  else ev.setAllDayDate(Utilities.parseDate(e.Date, TZ, 'yyyy-MM-dd'));
+  ev.setLocation(String(e.Lieu || ''));
+  ev.setDescription(agendaDescription_(e));
+  agendaRappels_(ev, !h);
+}
+
+/** Copie les rendez-vous de l'Espace Pro dans Google Agenda. Renvoie un petit bilan. */
+function synchroAgenda() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return 'Synchro agenda déjà en cours.';
+  try {
+    var cal = CalendarApp.getDefaultCalendar();
+    var props = PropertiesService.getScriptProperties();
+    var tout = props.getProperties();
+    var events = lire_('rendez-vous.json', []);
+    var auj = aujourdhui_(), vus = {}, n = { crees: 0, modifies: 0, supprimes: 0, erreurs: 0 };
+
+    events.forEach(function (e) {
+      if (!e || !e.Id || !e.Titre || !/^\d{4}-\d{2}-\d{2}$/.test(String(e.Date || ''))) return;
+      var cle = AGENDA_PREFIXE + e.Id;
+      vus[cle] = 1;
+      var lien = tout[cle] ? String(tout[cle]).split('§') : null;   // [idEvenement, empreinte]
+      var emp = agendaEmpreinte_(e);
+      try {
+        if (!lien) {
+          if (e.Date < auj || e.Statut === 'Fait') return;          // pas de copie des rdv passés ou déjà faits
+          var ev = agendaCreer_(cal, e);
+          props.setProperty(cle, ev.getId() + '§' + emp); n.crees++;
+        } else if (lien[1] !== emp) {
+          var ev2 = cal.getEventById(lien[0]);
+          if (ev2) agendaMaj_(ev2, e);
+          else if (e.Date >= auj) ev2 = agendaCreer_(cal, e);
+          if (ev2) { props.setProperty(cle, ev2.getId() + '§' + emp); n.modifies++; }
+          else props.setProperty(cle, lien[0] + '§' + emp);
+        }
+      } catch (x) { n.erreurs++; Logger.log('Agenda, rdv « %s » : %s', e.Titre, x); }
+    });
+
+    Object.keys(tout).forEach(function (cle) {
+      if (cle.indexOf(AGENDA_PREFIXE) !== 0 || vus[cle]) return;
+      try {
+        var ev = cal.getEventById(String(tout[cle]).split('§')[0]);
+        if (ev) { ev.deleteEvent(); n.supprimes++; }
+        props.deleteProperty(cle);
+      } catch (x) { n.erreurs++; Logger.log('Agenda, suppression : %s', x); }
+    });
+
+    return 'Agenda : ' + n.crees + ' créé(s), ' + n.modifies + ' modifié(s), ' + n.supprimes + ' supprimé(s)' + (n.erreurs ? ', ' + n.erreurs + ' erreur(s)' : '') + '.';
+  } finally { lock.releaseLock(); }
+}
+
+/** Copie immédiate après un ajout ou une suppression depuis l'iPhone ; si ça échoue, la synchro des 10 min prend le relais. */
+function synchroAgendaSilencieuse_() {
+  try { synchroAgenda(); } catch (x) { Logger.log('Synchro agenda reportée : %s', x); }
+}
+
+/** À lancer UNE fois depuis l'éditeur : autorise l'accès à l'Agenda, installe la copie toutes les 10 min et fait un premier passage. */
+function installerAgenda() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'synchroAgenda') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('synchroAgenda').timeBased().everyMinutes(10).create();
+  var r = synchroAgenda();
+  Logger.log('Copie des rendez-vous dans Google Agenda installée (toutes les 10 min). Premier passage : ' + r);
+  return r;
 }

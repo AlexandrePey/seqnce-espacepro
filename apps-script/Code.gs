@@ -26,7 +26,8 @@ function module_() {
     if (!src) throw new Error('Code du serveur introuvable (GitHub injoignable). Réessaie dans quelques minutes.');
   }
   MODULE_ = new Function(src + '\nreturn { doGet: doGet, doPost: doPost, verifierGmail: verifierGmail, envoyerATraiterClaude: envoyerATraiterClaude,' +
-    ' installerVerifGmail: installerVerifGmail, creerCle: creerCle, changerCle: changerCle, testerConnexion: testerConnexion };')();
+    ' installerVerifGmail: installerVerifGmail, creerCle: creerCle, changerCle: changerCle, testerConnexion: testerConnexion,' +
+    ' synchroAgenda: synchroAgenda, installerAgenda: installerAgenda };')();
   return MODULE_;
 }
 
@@ -39,6 +40,8 @@ function installerVerifGmail() { return module_().installerVerifGmail(); }
 function creerCle() { return module_().creerCle(); }
 function changerCle() { return module_().changerCle(); }
 function testerConnexion() { return module_().testerConnexion(); }
+function synchroAgenda() { return module_().synchroAgenda(); }
+function installerAgenda() { return module_().installerAgenda(); }
 
 /** À lancer après avoir collé ce fichier : vérifie que le code GitHub se charge bien. */
 function testerMiseAJourAuto() {
@@ -49,9 +52,10 @@ function testerMiseAJourAuto() {
   Logger.log(installerVerifGmail());
 }
 
-// Jamais appelée : sert seulement à ce que Google demande les bonnes autorisations (Drive, Gmail, déclencheurs, Internet).
+// Jamais appelée : sert seulement à ce que Google demande les bonnes autorisations (Drive, Gmail, Agenda, déclencheurs, Internet).
 function autorisations_() {
   DriveApp.getRootFolder(); GmailApp.getInboxUnreadCount(); ScriptApp.getProjectTriggers();
   Session.getEffectiveUser().getEmail(); LockService.getUserLock(); UrlFetchApp.fetch('https://github.com');
   PropertiesService.getScriptProperties(); ContentService.createTextOutput(''); Utilities.getUuid();
+  CalendarApp.getDefaultCalendar();
 }
