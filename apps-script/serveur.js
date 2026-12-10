@@ -148,6 +148,7 @@ function getData_() {
   return {
     prospects: lire_('prospects.json', []).map(allege_),
     events: lire_('rendez-vous.json', []),
+    google: lire_('agenda-google.json', { MisAJour: '', Events: [] }),
     recettes: lire_('recettes.json', []),
     urssaf: lire_('urssaf.json', null),
     gmail: etatGmail.Email || '',
@@ -624,7 +625,10 @@ function synchroAgenda() {
       } catch (x) { n.erreurs++; Logger.log('Agenda, suppression : %s', x); }
     });
 
-    return 'Agenda : ' + n.crees + ' créé(s), ' + n.modifies + ' modifié(s), ' + n.supprimes + ' supprimé(s)' + (n.erreurs ? ', ' + n.erreurs + ' erreur(s)' : '') + '.';
+    var nbG = 0;
+    try { nbG = exporterAgendaGoogle_(cal); } catch (x) { n.erreurs++; Logger.log('Agenda, lecture Google : %s', x); }
+
+    return 'Agenda : ' + n.crees + ' créé(s), ' + n.modifies + ' modifié(s), ' + n.supprimes + ' supprimé(s), ' + nbG + ' rdv Google lu(s)' + (n.erreurs ? ', ' + n.erreurs + ' erreur(s)' : '') + '.';
   } finally { lock.releaseLock(); }
 }
 
@@ -640,4 +644,27 @@ function installerAgenda() {
   var r = synchroAgenda();
   Logger.log('Copie des rendez-vous dans Google Agenda installée (toutes les 10 min). Premier passage : ' + r);
   return r;
+}
+
+
+/* Sens Google Agenda → Espace Pro (lecture seule) : les rdv de l'agenda principal des 30 prochains jours,
+ * sauf ceux qui viennent déjà de l'Espace Pro, sont écrits dans agenda-google.json (lu par l'appli). */
+var AGENDA_GOOGLE_JOURS = 30;
+
+function exporterAgendaGoogle_(cal) {
+  var debut = new Date(); debut.setHours(0, 0, 0, 0);
+  var fin = new Date(debut.getTime() + (AGENDA_GOOGLE_JOURS + 1) * 864e5);
+  var liste = [];
+  cal.getEvents(debut, fin).forEach(function (ev) {
+    if (ev.getTag('espacepro_id')) return;
+    var jour = ev.isAllDayEvent(), d1 = jour ? ev.getAllDayStartDate() : ev.getStartTime(), d2 = jour ? null : ev.getEndTime();
+    liste.push({
+      Id: 'g_' + ev.getId() + '_' + d1.getTime(), Titre: ev.getTitle() || '(sans titre)',
+      Date: Utilities.formatDate(d1, TZ, 'yyyy-MM-dd'),
+      Debut: jour ? '' : Utilities.formatDate(d1, TZ, 'HH:mm'), Fin: jour ? '' : Utilities.formatDate(d2, TZ, 'HH:mm'),
+      Lieu: ev.getLocation() || '', Notes: String(ev.getDescription() || '').replace(/<[^>]+>/g, ' ').slice(0, 500), Source: 'Google'
+    });
+  });
+  ecrire_('agenda-google.json', { MisAJour: maintenant_(), Events: liste });
+  return liste.length;
 }

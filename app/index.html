@@ -486,19 +486,30 @@ function renderAgenda() {
   function add(d, o) { (items[d] = items[d] || []).push(o); }
   var lim = new Date(t.getTime() + 30 * 864e5);
   D.events.forEach(function (e) { var d = parseIso(e.Date); if (d && d >= t && d <= lim) add(e.Date, { k: 'ev', h: e.Debut || '', e: e }); });
+  ((D.google && D.google.Events) || []).forEach(function (e) { var d = parseIso(e.Date); if (d && d >= t && d <= lim) add(e.Date, { k: 'g', h: e.Debut || '', e: e }); });
   D.prospects.forEach(function (p) { if (p.ProchaineRelance && CLOS.indexOf(p.Statut) < 0) { var d = parseIso(p.ProchaineRelance), key = d < t ? today() : p.ProchaineRelance; if (d <= lim) add(key, { k: 'rel', h: '', p: p, late: d < t }); } });
   urssafAFaire().concat([periode(t)]).forEach(function (u) { if (urssafCfg().declarees.indexOf(u.key) < 0 && u.echeance >= t && u.echeance <= lim) add(iso(u.echeance), { k: 'urs', h: '', u: u }); });
   var keys = Object.keys(items).sort(), html = '';
   keys.forEach(function (k) {
     var d = parseIso(k), lab = k === today() ? "Aujourd'hui" : (Math.round((d - t) / 864e5) === 1 ? 'Demain' : JOURS[d.getDay()].replace(/^./, function (c) { return c.toUpperCase(); }) + ' ' + d.getDate() + ' ' + MOIS[d.getMonth()]);
     html += '<div class="day' + (k === today() ? ' today' : '') + '">' + lab + '</div>';
-    items[k].sort(function (a, b) { return (a.k === 'ev' ? 0 : 1) - (b.k === 'ev' ? 0 : 1) || a.h.localeCompare(b.h); }).forEach(function (o) {
+    items[k].sort(function (a, b) { return (a.k === 'ev' || a.k === 'g' ? 0 : 1) - (b.k === 'ev' || b.k === 'g' ? 0 : 1) || a.h.localeCompare(b.h); }).forEach(function (o) {
       if (o.k === 'ev') html += evHtml(o.e);
+      else if (o.k === 'g') html += '<div class="ev" style="--c:#4C8BF5" onclick="openG(\'' + esc(o.e.Id) + '\')"><div class="h">' + (o.e.Debut ? esc(o.e.Debut) : 'Journée') + '</div><div class="grow"><div class="name">' + esc(o.e.Titre) + '</div><div class="meta"><span style="color:#8AB4F8">Google Agenda</span>' + (o.e.Lieu ? ' · ' + esc(o.e.Lieu) : '') + '</div></div></div>';
       else if (o.k === 'rel') html += '<div class="ev" style="--c:#FF8A80" onclick="openP(\'' + o.p.Id + '\')"><div class="h">↻</div><div class="grow"><div class="name">Relance · ' + esc(o.p.Entreprise) + '</div><div class="meta">' + esc(o.p.Statut) + (o.late ? ' · <span style="color:var(--red2)">prévue le ' + fr(o.p.ProchaineRelance) + '</span>' : '') + '</div></div></div>';
       else html += '<div class="ev" style="--c:#FFB347" onclick="go(\'home\')"><div class="h">€</div><div class="grow"><div class="name">Déclaration URSSAF</div><div class="meta">' + esc(o.u.label) + ' · dernier délai</div></div></div>';
     });
   });
   $('agendaList').innerHTML = html || '<div class="card empty"><b>Rien de prévu</b>Ajoute un rendez-vous avec « + RDV ».</div>';
+}
+function openG(id) {
+  var e = null; ((D.google && D.google.Events) || []).forEach(function (x) { if (x.Id === id) e = x; }); if (!e) return;
+  var h = '<h3>' + esc(e.Titre) + '</h3><div class="meta">' + esc(fr(e.Date)) + (e.Debut ? ' · ' + esc(e.Debut) + (e.Fin ? '–' + esc(e.Fin) : '') : ' · journée') + ' · <span style="color:#8AB4F8">Google Agenda</span></div>' +
+    '<div class="kv">' + kv('Lieu', e.Lieu) + '</div>' + (e.Notes ? '<div class="txt">' + esc(e.Notes) + '</div>' : '') +
+    '<div class="txt" style="color:var(--dim)">Rendez-vous créé dans Google Agenda : modifie-le ou supprime-le depuis l\'appli Google Agenda.</div>' +
+    '<div class="btns">' + (e.Lieu ? '<a class="btn" href="https://maps.apple.com/?q=' + encodeURIComponent(e.Lieu) + '" target="_blank">Itinéraire</a>' : '') +
+    '<a class="btn" href="https://calendar.google.com/calendar/r/day/' + e.Date.replace(/-/g, '/') + '" target="_blank">Ouvrir dans Google Agenda</a></div>';
+  sheet(h, 'ev');
 }
 function openEv(id) {
   var e = null; D.events.forEach(function (x) { if (x.Id === id) e = x; }); if (!e) return;
