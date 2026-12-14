@@ -152,6 +152,11 @@ function getData_() {
     recettes: lire_('recettes.json', []),
     urssaf: lire_('urssaf.json', null),
     gmail: etatGmail.Email || '',
+    verifGmail: {
+      derniere: PropertiesService.getScriptProperties().getProperty('derniereVerifGmail') || '',
+      erreur: PropertiesService.getScriptProperties().getProperty('verifGmailErreur') || '',
+      crees: PropertiesService.getScriptProperties().getProperty('derniersCrees') || ''
+    },
     chargeLe: maintenant_()
   };
 }
@@ -359,11 +364,97 @@ function installerVerifGmail() {
 function adresses_(s) { return (String(s || '').toLowerCase().match(/[\w.+'-]+@[\w-]+(?:\.[\w-]+)+/g) || []); }
 function domaine_(a) { var d = (a.split('@')[1] || '').replace(/^www\./, ''); return (d.indexOf('.') > 0 && DOMAINES_GENERIQUES.indexOf(d) < 0) ? d : ''; }
 
+/* ---------- nouveaux prospects créés automatiquement (14/12/2026) ----------
+ * Un premier mail de prospection envoyé à une adresse inconnue de l'Espace Pro crée la fiche tout seul,
+ * même PC éteint. Critères (pour ne jamais créer de fiche à partir d'un mail perso) :
+ * - c'est le premier message de la conversation et c'est toi qui l'as envoyé ;
+ * - l'objet ne commence pas par Re/TR/Fwd et ne parle pas de facture, devis ou bon de commande ;
+ * - le mail porte ta signature pro « Créateur d'images pour entreprises » ;
+ * - ni l'adresse ni le nom de domaine ne sont déjà dans l'Espace Pro, et l'adresse n'a pas été écartée
+ *   dans la fenêtre « Nouveaux prospects » du PC (gmail_nouveaux_contacts.json).
+ */
+var SIGNATURE_PRO = /cr[ée]ateur d.images pour entreprises/i;
+var PREFIXES_GENERIQUES = /^(contact|bonjour|hello|info|infos|accueil|communication|organisation|team|equipe|admin|commercial|commerce|direction)[._-]+/;
+
+function titre_(s) {
+  return String(s || '').replace(/[-_.]+/g, ' ').replace(/\d+$/, '').trim()
+    .split(/\s+/).map(function (w) { return w ? w.charAt(0).toUpperCase() + w.slice(1) : w; }).join(' ');
+}
+
+function nomProspect_(adresse) {
+  var d = domaine_(adresse);
+  if (d) return titre_(d.split('.')[0]);
+  return titre_(adresse.split('@')[0].replace(PREFIXES_GENERIQUES, ''));
+}
+
+function contactDepuisEntete_(entete, adresse) {
+  var parts = String(entete || '').split(',');
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i].toLowerCase().indexOf(adresse) < 0) continue;
+    var m = parts[i].match(/^\s*"?([^"<]+?)"?\s*</);
+    if (m && m[1].indexOf('@') < 0) return m[1].trim();
+  }
+  return '';
+}
+
+function nouveauProspect_(adresse, m, th, moi, entete) {
+  var date = Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd HH:mm'), j = date.substring(0, 10);
+  var rel = new Date(j + 'T12:00:00'); rel.setDate(rel.getDate() + 14);
+  var lien = 'https://mail.google.com/mail/u/?authuser=' + encodeURIComponent(moi) + '#all/' + th.getId();
+  var p = {
+    Id: Utilities.getUuid(), Entreprise: nomProspect_(adresse), Type: '', Secteur: '', Ville: '', Contact: contactDepuisEntete_(entete, adresse),
+    Email: adresse, Email2: '', Telephone: '', Site: '', Statut: 'Premier mail envoyé',
+    PremierContact: j, DernierContact: j, ProchaineRelance: Utilities.formatDate(rel, TZ, 'yyyy-MM-dd'),
+    DerniereReponse: '', ATraiter: '', TraiteLe: '', MontantDevis: '', DateSignature: '', LienGmail: lien, Source: 'Gmail',
+    Notes: '', Cree: Utilities.formatDate(new Date(), TZ, 'dd/MM/yyyy'), Modifie: modifie_().replace('téléphone', 'Gmail'),
+    Historique: [{ Date: date, Type: 'Envoi', Texte: 'Premier mail envoyé : « ' + (m.getSubject() || '') + ' » (repéré dans Gmail, fiche créée automatiquement)', Source: 'Gmail', Lien: lien }],
+    Emails: []
+  };
+  return p;
+}
+
+function adresseNouveauProspect_(m, th, moi, parMail, parDom, ignores) {
+  var premiers = th.getMessages();
+  if (!premiers.length || premiers[0].getId() !== m.getId()) return '';
+  var objet = m.getSubject() || '';
+  if (/^\s*(re|tr|fwd?|r[ée]p)\s*:/i.test(objet) || /facture|devis n|bon de commande/i.test(objet)) return '';
+  if (!SIGNATURE_PRO.test(String(m.getPlainBody() || '').replace(/[’‘]/g, "'"))) return '';
+  var dest = adresses_(m.getTo());
+  var choix = '';
+  for (var i = 0; i < dest.length; i++) {
+    var a = dest[i];
+    if (a === moi) continue;
+    var d = domaine_(a);
+    if (parMail[a] || (d && parDom[d])) return '';
+    if (!choix) choix = a;
+  }
+  if (!choix || ignores[choix]) return '';
+  return choix;
+}
+
 function verifierGmail(jours) {
-  jours = (typeof jours === 'number' && jours > 0) ? jours : 3;
+  var manuel = (typeof jours === 'number' && jours > 0);
+  var props = PropertiesService.getScriptProperties();
+  var debut = Math.floor(Date.now() / 1000);
+  try {
+    var r = verifierGmailInterne_(manuel ? jours : 3, manuel ? 0 : Number(props.getProperty('verifGmailDepuis') || 0));
+    props.setProperty('verifGmailDepuis', String(debut));
+    props.deleteProperty('verifGmailErreur');
+    return r;
+  } catch (e) {
+    props.setProperty('verifGmailErreur', maintenant_() + ' · ' + String(e && e.message ? e.message : e));
+    throw e;
+  }
+}
+
+function verifierGmailInterne_(jours, depuis) {
   return avecVerrou_(function () {
     var moi = Session.getEffectiveUser().getEmail().toLowerCase();
     var list = lire_('prospects.json', []);
+    var etatPc = lire_('gmail_nouveaux_contacts.json', {});
+    var ignores = {};
+    (etatPc.Ignores || []).forEach(function (a) { ignores[String(a).toLowerCase()] = 1; });
+    var crees = [];
     var parMail = {}, parDom = {}, connus = {};
     list.forEach(function (p) {
       [p.Email, p.Email2].forEach(function (e) {
@@ -374,7 +465,10 @@ function verifierGmail(jours) {
       (p.Emails || []).forEach(function (m) { connus[m.Id] = 1; });
     });
     var touches = {}, n = 0;
-    var threads = GmailApp.search('newer_than:' + jours + 'd -in:chats', 0, 200);
+    // Seulement les conversations qui ont bougé depuis le dernier passage réussi (marge d'1 h) : beaucoup moins
+    // de lectures Gmail, pour ne plus dépasser le quota quotidien de Google.
+    var filtre = depuis > 0 ? 'after:' + (depuis - 3600) : 'newer_than:' + jours + 'd';
+    var threads = GmailApp.search(filtre + ' -in:chats -category:promotions -category:social', 0, 200);
     threads.forEach(function (th) {
       th.getMessages().forEach(function (m) {
         var id = m.getId();
@@ -385,6 +479,15 @@ function verifierGmail(jours) {
         var p = null, i;
         for (i = 0; i < cands.length && !p; i++) p = parMail[cands[i]] || null;
         for (i = 0; i < cands.length && !p; i++) { var d = domaine_(cands[i]); if (d) p = parDom[d] || null; }
+        if (!p && envoye) {
+          var nouv = adresseNouveauProspect_(m, th, moi, parMail, parDom, ignores);
+          if (nouv) {
+            p = nouveauProspect_(nouv, m, th, moi, m.getTo());
+            list.push(p); crees.push(p.Entreprise);
+            parMail[nouv] = p;
+            var dn = domaine_(nouv); if (dn && !parDom[dn]) parDom[dn] = p;
+          }
+        }
         if (!p) return;
         var objet = m.getSubject() || '';
         var sens = envoye ? 'Envoyé' : (/r[ée]ponse automatique|automatic reply|auto.?reply|absen|out of office|cong[ée]s|accus[ée] de r[ée]ception|undeliverable|non remis|delivery status/i.test(objet) ? 'Auto' : 'Reçu');
@@ -427,7 +530,8 @@ function verifierGmail(jours) {
     ids.forEach(function (k) { if (touches[k].Emails) majDepuisMails_(touches[k]); });
     if (ids.length) ecrire_('prospects.json', list);
     PropertiesService.getScriptProperties().setProperty('derniereVerifGmail', maintenant_());
-    return n + ' e-mail(s) rattaché(s) à ' + ids.length + ' prospect(s)';
+    if (crees.length) PropertiesService.getScriptProperties().setProperty('derniersCrees', maintenant_() + ' · ' + crees.join(', '));
+    return n + ' e-mail(s) rattaché(s) à ' + ids.length + ' prospect(s)' + (crees.length ? ' · ' + crees.length + ' nouveau(x) prospect(s) : ' + crees.join(', ') : '');
   });
 }
 
