@@ -489,15 +489,19 @@ function verifierGmailInterne_(jours, depuis) {
           }
         }
         if (!p) return;
-        var objet = m.getSubject() || '';
-        var sens = envoye ? 'Envoyé' : (/r[ée]ponse automatique|automatic reply|auto.?reply|absen|out of office|cong[ée]s|accus[ée] de r[ée]ception|undeliverable|non remis|delivery status/i.test(objet) ? 'Auto' : 'Reçu');
-        var extrait = String(m.getPlainBody() || '').replace(/\s+/g, ' ').trim().substring(0, 200);
-        if (sens === 'Reçu' && (/no-?reply|ne-?pas-?repondre|notification|support@|ticket/i.test(de) || /au-dessus de cette ligne|above this line|votre demande \(?\d+|ticket #?\d+/i.test(extrait))) sens = 'Auto';
-        p.Emails = p.Emails || [];
-        p.Emails.push({ Id: id, ThreadId: th.getId(), Date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd HH:mm'), Sens: sens, De: de, Objet: objet, Extrait: extrait });
+        rattacher_(p, m, th, envoye);
         connus[id] = 1; touches[p.Id] = p; n++;
       });
     });
+    // Filet de sécurité (15/12/2026) : relit en entier les conversations des prospects dont la relance est due.
+    // Sans ça, un envoi raté par le passage rapide (fenêtre « depuis le dernier passage » dépassée, ou fichier
+    // réécrit entre-temps par un PC) n'était jamais rattrapé, et la relance restait « à faire » alors qu'elle était partie.
+    var props = PropertiesService.getScriptProperties();
+    var dernierFil = Number(props.getProperty('relectureFilsDepuis') || 0);
+    if (jours > 3 || depuis <= 0 || Date.now() - dernierFil > 55 * 60 * 1000) {
+      n += relireFilsDus_(list, moi, connus, touches);
+      props.setProperty('relectureFilsDepuis', String(Date.now()));
+    }
     // mails revenus en erreur -> « Mail non distribué », plus de relance
     var rebondsVus = JSON.parse(PropertiesService.getScriptProperties().getProperty('rebondsVus') || '[]');
     GmailApp.search('from:(mailer-daemon OR postmaster) newer_than:' + jours + 'd', 0, 50).forEach(function (th) {
@@ -533,6 +537,45 @@ function verifierGmailInterne_(jours, depuis) {
     if (crees.length) PropertiesService.getScriptProperties().setProperty('derniersCrees', maintenant_() + ' · ' + crees.join(', '));
     return n + ' e-mail(s) rattaché(s) à ' + ids.length + ' prospect(s)' + (crees.length ? ' · ' + crees.length + ' nouveau(x) prospect(s) : ' + crees.join(', ') : '');
   });
+}
+
+function rattacher_(p, m, th, envoye) {
+  var de = m.getFrom(), objet = m.getSubject() || '';
+  var sens = envoye ? 'Envoyé' : (/r[ée]ponse automatique|automatic reply|auto.?reply|absen|out of office|cong[ée]s|accus[ée] de r[ée]ception|undeliverable|non remis|delivery status/i.test(objet) ? 'Auto' : 'Reçu');
+  var extrait = String(m.getPlainBody() || '').replace(/\s+/g, ' ').trim().substring(0, 200);
+  if (sens === 'Reçu' && (/no-?reply|ne-?pas-?repondre|notification|support@|ticket/i.test(de) || /au-dessus de cette ligne|above this line|votre demande \(?\d+|ticket #?\d+/i.test(extrait))) sens = 'Auto';
+  if (sens === 'Reçu' && /mailer-daemon|postmaster/i.test(de)) sens = 'Auto';
+  p.Emails = p.Emails || [];
+  p.Emails.push({ Id: m.getId(), ThreadId: th.getId(), Date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd HH:mm'), Sens: sens, De: de, Objet: objet, Extrait: extrait });
+}
+
+/** Relit les conversations connues des prospects ouverts dont la relance est due (ou presque) et rattache
+ *  tout message manquant : tes relances envoyées dans le fil, mais aussi une réponse venue d'une autre adresse. */
+function relireFilsDus_(list, moi, connus, touches) {
+  var limite = plusJours_(2), n = 0, lus = 0, MAX_FILS = 60;
+  var dus = list.filter(function (p) {
+    return p.ProchaineRelance && p.ProchaineRelance <= limite && STATUTS_CLOS.indexOf(p.Statut) < 0
+      && p.Statut !== 'Mail non distribué' && (p.Emails || []).length;
+  });
+  dus.sort(function (a, b) { return a.ProchaineRelance < b.ProchaineRelance ? -1 : 1; });
+  dus.forEach(function (p) {
+    var fils = {};
+    p.Emails.forEach(function (x) { if (x.ThreadId) fils[x.ThreadId] = 1; });
+    Object.keys(fils).slice(-3).forEach(function (tid) {
+      if (lus >= MAX_FILS) return;
+      lus++;
+      var th = null;
+      try { th = GmailApp.getThreadById(tid); } catch (e) { th = null; }
+      if (!th) return;
+      th.getMessages().forEach(function (m) {
+        if (connus[m.getId()] || m.isDraft()) return;
+        var envoye = adresses_(m.getFrom()).indexOf(moi) >= 0;
+        rattacher_(p, m, th, envoye);
+        connus[m.getId()] = 1; touches[p.Id] = p; n++;
+      });
+    });
+  });
+  return n;
 }
 
 function relanceFaite_(p, last) {
@@ -592,6 +635,8 @@ function majDepuisMails_(p) {
  * pour vérifier les relances dans Gmail et préparer les brouillons. Installé par installerVerifGmail.
  */
 function envoyerATraiterClaude() {
+  // juste avant le rapport : passage Gmail complet (avec relecture des fils dus) pour ne pas lister des relances déjà parties
+  try { verifierGmail(3); } catch (e) { }
   var d = aTraiter_();
   var moi = Session.getEffectiveUser().getEmail();
   var sujet = '[SEQNCE] À traiter du ' + d.date.split('-').reverse().join('/');
