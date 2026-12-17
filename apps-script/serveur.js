@@ -350,6 +350,88 @@ var DOMAINES_GENERIQUES = ['gmail.com', 'googlemail.com', 'hotmail.com', 'hotmai
   'yahoo.com', 'yahoo.fr', 'orange.fr', 'wanadoo.fr', 'free.fr', 'sfr.fr', 'laposte.net', 'icloud.com', 'me.com', 'msn.com', 'aol.com', 'neuf.fr', 'bbox.fr'];
 var STATUTS_ATTENTE = ['À contacter', 'Premier mail envoyé', 'Relancé', 'À relancer', 'À vérifier', 'Mail non distribué'];
 
+/* ---------- clôture automatique (17/12/2026) ----------
+ * Alex ne fait plus rien à la main dans l'Espace Pro, il consulte seulement. À chaque passage Gmail :
+ * - réponse négative reçue (pas de besoin, déjà une agence, pas intéressé…) → « Refus », plus de relance ;
+ * - après la première relance, un « dernier message » envoyé (ou une 2e relance) → « À ne plus relancer ».
+ * Un prospect fermé ainsi qui répond plus tard autre chose qu'un refus revient tout seul en « Réponse reçue ».
+ * Une réponse ambiguë (refus + question, tarifs, rendez-vous…) n'est pas fermée : elle reste à traiter.
+ */
+var SOURCE_CLOTURE = 'Clôture auto';
+var RE_REFUS = new RegExp([
+  "pas (?:de |d'|du )?(?:besoin|int[ée]r[êe]t)", "n'(?:avons|ai|a) pas (?:de |d')?(?:besoin|budget)",
+  'pas int[ée]ress', 'ne (?:sommes|suis) pas (?:int[ée]ress|à la recherche|en recherche|demandeur)',
+  'ne (?:recherchons|cherchons) pas', 'ne (?:souhaitons|souhaite) pas',
+  '(?:donner|donnerons|donnerai) (?:pas )?suite', 'sans suite',
+  'travaill\\w* d[ée]j[àa] avec', '(?:avons|a|ai) d[ée]j[àa] (?:un|une|nos|notre|des|mon|ma|son|sa) (?:prestataire|photographe|vid[ée]aste|agence|[ée]quipe|partenaire|monteur|r[ée]alisateur|graphiste|service)',
+  '(?:g[ée]r[ée]e?s?|fait|faits|r[ée]alis[ée]e?s?) en interne', 'pas (?:le |de |du )budget',
+  '(?:ne plus|pas) (?:nous |me )?(?:re)?contacter', 'retir\\w+ (?:de|du) (?:votre|vos) (?:liste|fichier)', 'd[ée]sinscri',
+  'd[ée]clin(?:er|ons|e)', "garde\\w* (?:pr[ée]cieusement )?(?:vos|votre) (?:coordonn[ée]es|contact|carte|mail)",
+  "n'h[ée]siter\\w* pas [àa] (?:revenir|reprendre contact|vous recontacter)"
+].join('|'), 'i');
+var RE_OUVERTURE = /\?|tarif|devis|\bprix\b|disponib|rendez-?vous|\brdv\b|rencontr|t[ée]l[ée]phon|\bappel(?:er|ez|ons)?\b|exemple|portfolio|int[ée]ress[ée]e?s? par/i;
+var RE_DERNIER = /dernier (?:message|mot|mail|e-?mail|petit mot)|derni[èe]re (?:relance|fois)|ne vous (?:embêterai|d[ée]rangerai|solliciterai) plus|je n'insiste pas/i;
+
+/** Texte écrit par l'expéditeur, sans le message cité en dessous. */
+function texteReponse_(t) {
+  var s = String(t || '').replace(/\s+/g, ' ');
+  var i = s.search(/\b(?:De|From|Envoy[ée]|Sent)\s?:|\bLe [^.]{3,80} a [ée]crit|\bOn [^.]{3,100} wrote|-{3,}|_{5,}|\s>\s/);
+  return i > 0 ? s.substring(0, i) : s;
+}
+function estRefus_(texte) { var t = texteReponse_(texte); return RE_REFUS.test(t) && !RE_OUVERTURE.test(t); }
+function jourFr_(d) { return String(d || '').substring(0, 10).split('-').reverse().join('/'); }
+
+function fermerAuto_(p, statut, texte) {
+  statut_(p, statut);
+  p.ProchaineRelance = ''; p.ATraiter = '';
+  p.Historique = p.Historique || [];
+  p.Historique.push({ Date: maintenant_(), Type: 'Suivi', Texte: texte, Source: SOURCE_CLOTURE, Lien: '' });
+  p.Modifie = modifie_().replace('téléphone', 'clôture auto');
+}
+
+/** Passe sur tous les prospects (sans lecture Gmail) ; renvoie ceux qui ont changé. */
+function cloturesAuto_(list) {
+  var changes = [];
+  list.forEach(function (p) {
+    var vrais = (p.Emails || []).filter(function (x) { return x.Sens === 'Envoyé' || x.Sens === 'Reçu'; })
+      .sort(function (a, b) { return a.Date < b.Date ? -1 : a.Date > b.Date ? 1 : 0; });
+    if (!vrais.length) return;
+    var der = vrais[vrais.length - 1];
+    var recus = vrais.filter(function (x) { return x.Sens === 'Reçu'; });
+
+    // fermé automatiquement puis nouvelle réponse qui n'est pas un refus → on rouvre
+    if (p.Statut === 'Refus' || p.Statut === 'À ne plus relancer') {
+      var clo = (p.Historique || []).filter(function (h) { return h.Source === SOURCE_CLOTURE; }).pop();
+      if (clo && der.Sens === 'Reçu' && der.Date > String(clo.Date) && !estRefus_(der.Extrait)) {
+        statut_(p, 'Réponse reçue');
+        p.ATraiter = '1'; p.DerniereReponse = der.Date;
+        p.Historique.push({ Date: maintenant_(), Type: 'Échange', Texte: 'Nouvelle réponse le ' + jourFr_(der.Date) + ' : « ' + der.Objet + ' » → prospect rouvert', Source: SOURCE_CLOTURE, Lien: '' });
+        changes.push(p);
+      }
+      return;
+    }
+    if (STATUTS_CLOS.indexOf(p.Statut) >= 0) return;
+
+    // 1) réponse négative
+    if (der.Sens === 'Reçu' && estRefus_(der.Extrait)) {
+      fermerAuto_(p, 'Refus', 'Réponse négative reçue le ' + jourFr_(der.Date) + ' (« ' + texteReponse_(der.Extrait).substring(0, 140).trim() + ' ») → Refus, plus de relance.');
+      changes.push(p);
+      return;
+    }
+    // 2) dernier message envoyé après une première relance, sans aucune réponse
+    if (der.Sens !== 'Envoyé' || recus.length || STATUTS_ATTENTE.indexOf(p.Statut) < 0 || p.Statut === 'Mail non distribué') return;
+    var jours = {};
+    vrais.forEach(function (x) { jours[String(x.Date).substring(0, 10)] = 1; });
+    var nbJours = Object.keys(jours).length;
+    var dernierMot = RE_DERNIER.test(texteReponse_((der.Objet || '') + ' ' + (der.Extrait || '')));
+    if (nbJours >= 3 || (nbJours >= 2 && dernierMot)) {
+      fermerAuto_(p, 'À ne plus relancer', 'Dernier message envoyé le ' + jourFr_(der.Date) + ' sans réponse après ' + (nbJours - 1) + ' relance(s) → fin du suivi, plus de relance.');
+      changes.push(p);
+    }
+  });
+  return changes;
+}
+
 function installerVerifGmail() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (['verifierGmail', 'envoyerATraiterClaude'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
@@ -530,12 +612,15 @@ function verifierGmailInterne_(jours, depuis) {
       var env = p.Emails.filter(function (x) { return x.Sens === 'Envoyé'; }).sort(function (a, b) { return a.Date < b.Date ? -1 : 1; });
       if (env.length && STATUTS_CLOS.indexOf(p.Statut) < 0 && p.Statut !== 'Mail non distribué' && relanceFaite_(p, env[env.length - 1])) touches[p.Id] = p;
     });
+    Object.keys(touches).forEach(function (k) { if (touches[k].Emails) majDepuisMails_(touches[k]); });
+    // après la mise à jour : refus reçus et « derniers messages » envoyés → prospect fermé tout seul
+    var fermes = cloturesAuto_(list);
+    fermes.forEach(function (p) { touches[p.Id] = p; });
     var ids = Object.keys(touches);
-    ids.forEach(function (k) { if (touches[k].Emails) majDepuisMails_(touches[k]); });
     if (ids.length) ecrire_('prospects.json', list);
     PropertiesService.getScriptProperties().setProperty('derniereVerifGmail', maintenant_());
     if (crees.length) PropertiesService.getScriptProperties().setProperty('derniersCrees', maintenant_() + ' · ' + crees.join(', '));
-    return n + ' e-mail(s) rattaché(s) à ' + ids.length + ' prospect(s)' + (crees.length ? ' · ' + crees.length + ' nouveau(x) prospect(s) : ' + crees.join(', ') : '');
+    return n + ' e-mail(s) rattaché(s) à ' + ids.length + ' prospect(s)' + (fermes.length ? ' · ' + fermes.length + ' mis à jour automatiquement : ' + fermes.map(function (p) { return p.Entreprise + ' (' + p.Statut + ')'; }).join(', ') : '') + (crees.length ? ' · ' + crees.length + ' nouveau(x) prospect(s) : ' + crees.join(', ') : '');
   });
 }
 
