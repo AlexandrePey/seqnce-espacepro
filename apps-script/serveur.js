@@ -412,9 +412,10 @@ function cloturesAuto_(list) {
     }
     if (STATUTS_CLOS.indexOf(p.Statut) >= 0) return;
 
-    // 1) réponse négative
-    if (der.Sens === 'Reçu' && estRefus_(der.Extrait)) {
-      fermerAuto_(p, 'Refus', 'Réponse négative reçue le ' + jourFr_(der.Date) + ' (« ' + texteReponse_(der.Extrait).substring(0, 140).trim() + ' ») → Refus, plus de relance.');
+    // 1) réponse négative (dernière réponse reçue ; un simple « merci » envoyé ensuite ne change rien)
+    var derRecu = recus[recus.length - 1];
+    if (derRecu && estRefus_(derRecu.Extrait)) {
+      fermerAuto_(p, 'Refus', 'Réponse négative reçue le ' + jourFr_(derRecu.Date) + ' (« ' + texteReponse_(derRecu.Extrait).substring(0, 140).trim() + ' ») → Refus, plus de relance.');
       changes.push(p);
       return;
     }
