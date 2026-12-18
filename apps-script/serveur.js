@@ -375,7 +375,7 @@ var RE_DERNIER = /dernier (?:message|mot|mail|e-?mail|petit mot)|derni[èe]re (?
 /** Texte écrit par l'expéditeur, sans le message cité en dessous. */
 function texteReponse_(t) {
   var s = String(t || '').replace(/\s+/g, ' ');
-  var i = s.search(/\b(?:De|From|Envoy[ée]|Sent)\s?:|\bLe [^.]{3,80} a [ée]crit|\bOn [^.]{3,100} wrote|-{3,}|_{5,}|\s>\s/);
+  var i = s.search(/\b(?:De|From|Envoy[ée]|Sent)\s?:|\bLe (?:\w+\.? )?\d{1,2}(?:er)? [^\d]{2,15}\d{4}[\s\S]{0,140}? a [ée]crit|\bLe [^.]{3,80} a [ée]crit|\bOn [\s\S]{3,140}? wrote|-{3,}|_{5,}|\s>\s/);
   return i > 0 ? s.substring(0, i) : s;
 }
 function estRefus_(texte) { var t = texteReponse_(texte); return RE_REFUS.test(t) && !RE_OUVERTURE.test(t); }
