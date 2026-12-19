@@ -908,7 +908,7 @@ function exporterAgendaGoogle_(cal) {
 
 /* ---------- Factures : recherche dans Gmail et classement dans Drive (appelé par l'app Home Studio du PC) ----------
  * Rien n'est classé sans validation : facturesGmail liste, classerFacture copie la pièce jointe choisie dans
- * Drive > SEQNCE Studio > Espace Pro (données partagées) > Factures > Pro|Perso > AAAA-MM. Aucun mail n'est modifié.
+ * Mon Drive > « Facture Pro » | « Facture Perso » > AAAA-MM. Aucun mail n'est modifié.
  */
 var RE_FACTURE = /factur|invoice|re[çc]u|receipt|avoir|quittance|commande|order/i;
 
@@ -943,16 +943,48 @@ function facturesGmail_(jours) {
       out.push({ id: m.getId(), date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd'), fournisseur: fournisseur_(from), de: from, sujet: sujet.slice(0, 140), pj: pj });
     });
   });
+  try { migrerFactures_(); } catch (e) {}
   out.sort(function (a, b) { return b.date.localeCompare(a.date); });
   return { recherche: maintenant_(), jours: jours, factures: out };
 }
 
+var DOSSIERS_FACTURES = { pro: 'Facture Pro', perso: 'Facture Perso' };
+
+function dossierRacine_(nom) {
+  var r = DriveApp.getRootFolder(), it = r.getFoldersByName(nom);
+  return it.hasNext() ? it.next() : r.createFolder(nom);
+}
+
+function sousDossier_(parent, nom) {
+  var it = parent.getFoldersByName(nom);
+  return it.hasNext() ? it.next() : parent.createFolder(nom);
+}
+
+// Une seule fois : déplace ce qui était rangé dans Espace Pro > Factures > Pro|Perso vers « Facture Pro » / « Facture Perso »
+// (à la racine du Drive). Les fichiers gardent leur identifiant, donc les liens déjà donnés restent valables. Rien n'est supprimé.
+function migrerFactures_() {
+  var props = PropertiesService.getUserProperties();
+  if (props.getProperty('facturesMigrees') === '1') return;
+  var it = dossier_().getFoldersByName('Factures');
+  if (it.hasNext()) {
+    var ancien = it.next();
+    [['Pro', 'pro'], ['Perso', 'perso']].forEach(function (c) {
+      var src = ancien.getFoldersByName(c[0]); if (!src.hasNext()) return;
+      var de = src.next(), vers = dossierRacine_(DOSSIERS_FACTURES[c[1]]);
+      var mois = de.getFolders();
+      while (mois.hasNext()) {
+        var m = mois.next(), cible = sousDossier_(vers, m.getName()), fs = m.getFiles();
+        while (fs.hasNext()) fs.next().moveTo(cible);
+      }
+      var vrac = de.getFiles(); while (vrac.hasNext()) vrac.next().moveTo(vers);
+    });
+  }
+  props.setProperty('facturesMigrees', '1');
+}
+
 function dossierFactures_(cat, date) {
-  var f = dossier_();
-  [ 'Factures', cat === 'perso' ? 'Perso' : 'Pro', String(date || aujourdhui_()).slice(0, 7) ].forEach(function (n) {
-    var it = f.getFoldersByName(n); f = it.hasNext() ? it.next() : f.createFolder(n);
-  });
-  return f;
+  migrerFactures_();
+  return sousDossier_(dossierRacine_(cat === 'perso' ? DOSSIERS_FACTURES.perso : DOSSIERS_FACTURES.pro), String(date || aujourdhui_()).slice(0, 7));
 }
 
 function ranger_(blob, cat, date, fournisseur, nomOrigine) {
