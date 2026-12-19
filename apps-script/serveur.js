@@ -16,7 +16,8 @@ var STATUTS_AVANT_RDV = ['À contacter', 'Premier mail envoyé', 'Relancé', 'À
 var ACTIONS = {
   getData: getData_, majProspect: majProspect_, ajouterRdv: ajouterRdv_, marquerRdvFait: marquerRdvFait_,
   supprimerRdv: supprimerRdv_, ajouterRecette: ajouterRecette_, majRecette: majRecette_, marquerUrssafDeclaree: marquerUrssafDeclaree_,
-  facturesGmail: facturesGmail_, classerFacture: classerFacture_, importerFacture: importerFacture_
+  facturesGmail: facturesGmail_, classerFacture: classerFacture_, importerFacture: importerFacture_,
+  lireSyncPC: lireSyncPC_, ecrireSyncPC: ecrireSyncPC_
 };
 
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
@@ -1006,4 +1007,22 @@ function importerFacture_(nom, base64, type, cat) {
   if (!base64 || String(base64).length > 20 * 1024 * 1024) throw new Error('Fichier vide ou trop lourd (20 Mo max).');
   var blob = Utilities.newBlob(Utilities.base64Decode(String(base64)), type || 'application/octet-stream', String(nom || 'facture'));
   return ranger_(blob, cat, aujourdhui_(), '', String(nom || 'facture'));
+}
+
+
+/* ---------- Synchro entre les PC de l'app Home Studio ----------
+ * Un seul fichier JSON privé dans le dossier Espace Pro du Drive : réglages, état, logo, dossiers.
+ * Jamais de clé : chaque PC garde sa clé Espace Pro pour lui.
+ */
+var SYNC_PC = 'homestudio-sync.json';
+
+function lireSyncPC_() { return lire_(SYNC_PC, null); }
+
+function ecrireSyncPC_(data) {
+  if (!data || typeof data !== 'object' || !data.t || !data.keys) throw new Error('Synchro invalide.');
+  if (JSON.stringify(data).length > 8 * 1024 * 1024) throw new Error('Synchro trop lourde.');
+  var actuel = lire_(SYNC_PC, null);
+  if (actuel && actuel.t > data.t) return { t: actuel.t, ignore: true };
+  ecrire_(SYNC_PC, data);
+  return { t: data.t };
 }
