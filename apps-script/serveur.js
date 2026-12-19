@@ -15,7 +15,8 @@ var STATUTS_AVANT_RDV = ['À contacter', 'Premier mail envoyé', 'Relancé', 'À
  */
 var ACTIONS = {
   getData: getData_, majProspect: majProspect_, ajouterRdv: ajouterRdv_, marquerRdvFait: marquerRdvFait_,
-  supprimerRdv: supprimerRdv_, ajouterRecette: ajouterRecette_, majRecette: majRecette_, marquerUrssafDeclaree: marquerUrssafDeclaree_
+  supprimerRdv: supprimerRdv_, ajouterRecette: ajouterRecette_, majRecette: majRecette_, marquerUrssafDeclaree: marquerUrssafDeclaree_,
+  facturesGmail: facturesGmail_, classerFacture: classerFacture_, importerFacture: importerFacture_
 };
 
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
@@ -902,4 +903,75 @@ function exporterAgendaGoogle_(cal) {
   });
   ecrire_('agenda-google.json', { MisAJour: maintenant_(), Events: liste });
   return liste.length;
+}
+
+
+/* ---------- Factures : recherche dans Gmail et classement dans Drive (appelé par l'app Home Studio du PC) ----------
+ * Rien n'est classé sans validation : facturesGmail liste, classerFacture copie la pièce jointe choisie dans
+ * Drive > SEQNCE Studio > Espace Pro (données partagées) > Factures > Pro|Perso > AAAA-MM. Aucun mail n'est modifié.
+ */
+var RE_FACTURE = /factur|invoice|re[çc]u|receipt|avoir|quittance|commande|order/i;
+
+function fournisseur_(from) {
+  var m = String(from || '').match(/^\s*"?([^"<]+?)"?\s*<([^>]+)>/);
+  var nom = m ? m[1].trim() : '', mail = (m ? m[2] : String(from || '')).trim().toLowerCase();
+  if (!nom || /@/.test(nom)) { var d = (mail.split('@')[1] || '').replace(/^(mail|email|e|billing|factur\w*|invoice\w*|noreply|no-reply|info)\./, ''); nom = d.split('.').slice(-2, -1)[0] || mail; nom = nom.charAt(0).toUpperCase() + nom.slice(1); }
+  return nom.replace(/\s+(via|par)\s+.*$/i, '').slice(0, 60);
+}
+
+function pjFactures_(msg) {
+  return msg.getAttachments({ includeInlineImages: false, includeAttachments: true }).map(function (a, i) {
+    return { i: i, nom: a.getName(), type: a.getContentType(), taille: a.getSize() };
+  }).filter(function (a) {
+    if (/pdf/i.test(a.type) || /\.pdf$/i.test(a.nom)) return true;
+    return /^image\//i.test(a.type) && a.taille > 40000 && RE_FACTURE.test(a.nom);
+  });
+}
+
+function facturesGmail_(jours) {
+  jours = Math.max(1, Math.min(365, Number(jours) || 45));
+  var moi = (Session.getEffectiveUser().getEmail() || '').toLowerCase();
+  var q = 'has:attachment newer_than:' + jours + 'd -in:chats -in:sent -in:drafts (facture OR factures OR invoice OR reçu OR receipt OR avoir OR quittance OR "votre commande" OR filename:facture OR filename:invoice OR filename:receipt)';
+  var out = [];
+  GmailApp.search(q, 0, 80).forEach(function (th) {
+    th.getMessages().forEach(function (m) {
+      if (out.length >= 150) return;
+      var from = m.getFrom(); if (moi && from.toLowerCase().indexOf(moi) >= 0) return;
+      var pj = pjFactures_(m); if (!pj.length) return;
+      var sujet = m.getSubject() || '';
+      if (!RE_FACTURE.test(sujet + ' ' + pj.map(function (a) { return a.nom; }).join(' ')) && !/factur|invoice|receipt/i.test(m.getPlainBody().slice(0, 3000))) return;
+      out.push({ id: m.getId(), date: Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd'), fournisseur: fournisseur_(from), de: from, sujet: sujet.slice(0, 140), pj: pj });
+    });
+  });
+  out.sort(function (a, b) { return b.date.localeCompare(a.date); });
+  return { recherche: maintenant_(), jours: jours, factures: out };
+}
+
+function dossierFactures_(cat, date) {
+  var f = dossier_();
+  [ 'Factures', cat === 'perso' ? 'Perso' : 'Pro', String(date || aujourdhui_()).slice(0, 7) ].forEach(function (n) {
+    var it = f.getFoldersByName(n); f = it.hasNext() ? it.next() : f.createFolder(n);
+  });
+  return f;
+}
+
+function ranger_(blob, cat, date, fournisseur, nomOrigine) {
+  var nom = (date + ' ' + (fournisseur ? fournisseur + ' - ' : '') + nomOrigine).replace(/[\\/:*?"<>|]+/g, '-').slice(0, 180);
+  var dossier = dossierFactures_(cat, date), it = dossier.getFilesByName(nom);
+  while (it.hasNext()) { var x = it.next(); if (!x.isTrashed()) return { nom: nom, url: x.getUrl(), deja: true }; }
+  var f = dossier.createFile(blob.setName(nom));
+  return { nom: nom, url: f.getUrl(), deja: false };
+}
+
+function classerFacture_(id, i, cat) {
+  var m = GmailApp.getMessageById(String(id)); if (!m) throw new Error('Mail introuvable.');
+  var a = m.getAttachments({ includeInlineImages: false, includeAttachments: true })[Number(i) || 0];
+  if (!a) throw new Error('Pièce jointe introuvable.');
+  return ranger_(a.copyBlob(), cat, Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd'), fournisseur_(m.getFrom()), a.getName());
+}
+
+function importerFacture_(nom, base64, type, cat) {
+  if (!base64 || String(base64).length > 20 * 1024 * 1024) throw new Error('Fichier vide ou trop lourd (20 Mo max).');
+  var blob = Utilities.newBlob(Utilities.base64Decode(String(base64)), type || 'application/octet-stream', String(nom || 'facture'));
+  return ranger_(blob, cat, aujourdhui_(), '', String(nom || 'facture'));
 }
