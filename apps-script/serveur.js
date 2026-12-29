@@ -911,7 +911,7 @@ function exporterAgendaGoogle_(cal) {
  * Rien n'est classé sans validation : facturesGmail liste, classerFacture copie la pièce jointe choisie dans
  * Mon Drive > « Facture Pro » | « Facture Perso » > AAAA-MM. Aucun mail n'est modifié.
  */
-var RE_FACTURE = /factur|invoice|re[çc]u|receipt|avoir|quittance|commande|order/i;
+var RE_FACTURE = /factur|invoice|re[çc]u|receipt|avoir|quittance|commande|order|ticket|caisse|adh[ée]sion|abonnement|paiement|payment|bill/i;
 
 function fournisseur_(from) {
   var m = String(from || '').match(/^\s*"?([^"<]+?)"?\s*<([^>]+)>/);
@@ -932,11 +932,15 @@ function pjFactures_(msg) {
 function facturesGmail_(jours) {
   jours = Math.max(1, Math.min(365, Number(jours) || 45));
   var moi = (Session.getEffectiveUser().getEmail() || '').toLowerCase();
-  var q = 'has:attachment newer_than:' + jours + 'd -in:chats -in:sent -in:drafts (facture OR factures OR invoice OR reçu OR receipt OR avoir OR quittance OR "votre commande" OR filename:facture OR filename:invoice OR filename:receipt)';
+  // Tous les mails récents avec un PDF (ou une pièce jointe au mot-clé facture), puis tri par RE_FACTURE ci-dessous :
+  // l'ancienne requête par mots-clés Gmail ratait les « ticket de caisse » (Weldom, PDF « Sales Order… »).
+  var q = 'has:attachment newer_than:' + jours + 'd -in:chats -in:sent -in:drafts -category:promotions -category:social (filename:pdf OR facture OR factures OR invoice OR reçu OR receipt OR ticket OR quittance OR filename:facture OR filename:invoice OR filename:receipt)';
   var out = [];
-  GmailApp.search(q, 0, 80).forEach(function (th) {
+  var threads = [], page;
+  for (var start = 0; start < 300; start += 100) { page = GmailApp.search(q, start, 100); threads = threads.concat(page); if (page.length < 100) break; }
+  threads.forEach(function (th) {
     th.getMessages().forEach(function (m) {
-      if (out.length >= 150) return;
+      if (out.length >= 300) return;
       var from = m.getFrom(); if (moi && from.toLowerCase().indexOf(moi) >= 0) return;
       var pj = pjFactures_(m); if (!pj.length) return;
       var sujet = m.getSubject() || '';
